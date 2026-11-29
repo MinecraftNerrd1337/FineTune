@@ -12,6 +12,9 @@ struct EQManagerPresetChooser: View {
     @Bindable var settings: SettingsManager
     let profileManager: AutoEQProfileManager
     let selectedPresetID: String?
+    /// While choosing a preset to compare with: the preset shown, which the chosen one is
+    /// compared with. Listed first and marked, it cannot be chosen.
+    var basePresetID: String? = nil
     var title = "Choose a Preset"
     /// Shows the New Preset and Import buttons.
     var allowsCreation = true
@@ -51,7 +54,8 @@ struct EQManagerPresetChooser: View {
     @State private var newEngine: AutoEQCorrectionEngine = .minimumPhaseFIR
     @FocusState private var isSearchFocused: Bool
 
-    private static let size = CGSize(width: 440, height: 480)
+    /// Wide enough for most headphone names in full.
+    private static let size = CGSize(width: 600, height: 520)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -239,11 +243,16 @@ struct EQManagerPresetChooser: View {
                     let presets = profileManager.localPresets.map { libraryEntry($0) }
                     let templates = profileManager.localTemplates.map { libraryEntry($0) }
                     let shown = shownEntry
-                    let hasShortcuts = shown != nil
+                    let base = basePresetID.flatMap { libraryOrCatalogEntry($0) }
+                    let hasShortcuts = shown != nil || base != nil
 
                     // The preset shown first, without a title
                     if let shown {
                         row(shown, hoverKey: "shown", onDeselect: onDeselect)
+                    }
+                    // The preset compared with, first, so the same one is not picked twice
+                    if let base {
+                        row(base, hoverKey: "base")
                     }
                     // A favorite is listed twice (in Favorites and in its own section): each row
                     // gets an identity of its own, or the lazy stack leaves a blank row
@@ -345,8 +354,9 @@ struct EQManagerPresetChooser: View {
         onDeselect: (() -> Void)? = nil
     ) -> some View {
         let isSelected = entry.id == selectedPresetID
+        let isBase = entry.id == basePresetID
         let hoverID = hoverKey.map { "\($0)/\(entry.id)" } ?? entry.id
-        let isHovered = hoveredID == hoverID
+        let isHovered = hoveredID == hoverID && !isBase
         let isFavorite = settings.isAutoEQFavorite(id: entry.id)
         let _ = libraryRevision
         let isCatalogEntry = profileManager.profile(for: entry.id)?.source.isLocal != true
@@ -366,6 +376,11 @@ struct EQManagerPresetChooser: View {
                 }
             }
             Spacer()
+            if isBase {
+                Text("Shown")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(DesignTokens.Colors.textTertiary)
+            }
             if loadingID == entry.id {
                 ProgressView().controlSize(.mini)
             }
@@ -407,9 +422,11 @@ struct EQManagerPresetChooser: View {
         .padding(.horizontal, DesignTokens.Spacing.sm)
         .frame(height: 34)
         .background(rowBackground(isSelected: isSelected, isHovered: isHovered))
+        .opacity(isBase ? 0.5 : 1)
         .contentShape(Rectangle())
         .onHover { hoveredID = $0 ? hoverID : (hoveredID == hoverID ? nil : hoveredID) }
-        .onTapGesture { choose(entry) }
+        .onTapGesture { if !isBase { choose(entry) } }
+        .help(isBase ? "The preset shown: choose another one to compare it with" : "")
         .accessibilityAddTraits(isSelected ? AccessibilityTraits([.isButton, .isSelected]) : .isButton)
         .overlay {
             EQManagerPresetMenu(

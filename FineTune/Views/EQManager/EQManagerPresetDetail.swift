@@ -98,8 +98,11 @@ struct EQManagerPresetDetail: View {
         .padding(DesignTokens.Spacing.lg)
         // Toggles, sliders and buttons take the color of the preset, so the compared one reads apart
         .tint(color)
-        .onChange(of: preset.id, initial: true) { _, _ in
+        .onChange(of: preset.id, initial: true) { oldID, _ in
             selectedBand = nil
+            // Going back and forth between two compared presets keeps the graph's zoom and
+            // offset; another preset starts from the default window
+            guard comparison?.other.id != oldID else { return }
             scale = EQGraphScale()
         }
         .onChange(of: preset.filters.count) { _, count in
