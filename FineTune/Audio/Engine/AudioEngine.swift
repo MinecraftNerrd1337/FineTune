@@ -1070,6 +1070,44 @@ final class AudioEngine {
         return .some(activeAutoEQProfile(profile, correctionEnabled: selection.isEnabled))
     }
 
+    /// Where `moveTap` sends a tap: one device (`switchDevice`) or a set (`updateDevices`).
+    private enum TapDestination {
+        case device(String)
+        case devices([String])
+
+        var uids: [String] {
+            switch self {
+            case .device(let uid): return [uid]
+            case .devices(let uids): return uids
+            }
+        }
+    }
+
+    /// Moves a tap to other output devices. Every move goes through here, in this order: each
+    /// device's gain, swap and correction first, so that the new aggregate starts with them,
+    /// then the switch, then the app's output state on the new devices (volume, mute, device
+    /// volume). A move that skipped the first step played its first buffers on the new device
+    /// without that device's correction: a loud burst.
+    private func moveTap(
+        _ tap: any ProcessTapControlling,
+        to destination: TapDestination,
+        preferredTapSourceDeviceUID: String?,
+        sourceDeviceDead: Bool = false
+    ) async throws {
+        prepareOutputs(of: tap, for: destination.uids)
+        switch destination {
+        case .device(let uid):
+            try await tap.switchDevice(
+                to: uid, preferredTapSourceDeviceUID: preferredTapSourceDeviceUID, sourceDeviceDead: sourceDeviceDead
+            )
+        case .devices(let uids):
+            try await tap.updateDevices(
+                to: uids, preferredTapSourceDeviceUID: preferredTapSourceDeviceUID, sourceDeviceDead: sourceDeviceDead
+            )
+        }
+        applyTapOutputState(to: tap, for: tap.app.id, deviceUIDs: destination.uids)
+    }
+
     private func applyTapOutputState(to tap: any ProcessTapControlling, for pid: pid_t, deviceUIDs: [String]? = nil) {
         let resolvedUIDs = deviceUIDs ?? tap.currentDeviceUIDs
         tap.volume = effectiveVolume(for: pid, deviceUIDs: resolvedUIDs)
@@ -1412,9 +1450,7 @@ final class AudioEngine {
             Task {
                 do {
                     // Its correction and gain, before it plays there
-                    self.prepareOutputs(of: tap, for: [targetUID])
-                    try await tap.switchDevice(to: targetUID, preferredTapSourceDeviceUID: preferredTapSourceUID)
-                    self.applyTapOutputState(to: tap, for: app.id, deviceUIDs: [targetUID])
+                    try await self.moveTap(tap, to: .device(targetUID), preferredTapSourceDeviceUID: preferredTapSourceUID)
                     self.applyAutoEQToTap(tap)
                     self.logger.debug("Switched \(app.name) to device: \(targetUID)")
                 } catch {
@@ -1529,9 +1565,7 @@ final class AudioEngine {
             if tap.currentDeviceUIDs != deviceUIDs {
                 do {
                     let preferredTapSourceUID = preferredTapSourceDeviceUID(forOutputUIDs: deviceUIDs, isFollowsDefault: tapSourceFollowsDefault(app.id))
-                    prepareOutputs(of: tap, for: deviceUIDs)
-                    try await tap.updateDevices(to: deviceUIDs, preferredTapSourceDeviceUID: preferredTapSourceUID)
-                    applyTapOutputState(to: tap, for: app.id, deviceUIDs: deviceUIDs)
+                    try await moveTap(tap, to: .devices(deviceUIDs), preferredTapSourceDeviceUID: preferredTapSourceUID)
                     applyAutoEQToTap(tap)
                     logger.debug("Updated \(app.name) to \(deviceUIDs.count) device(s)")
                 } catch {
@@ -1685,9 +1719,7 @@ final class AudioEngine {
                 Task {
                     do {
                         // Its correction and gain, before it plays there
-                        self.prepareOutputs(of: existingTap, for: [deviceUID])
-                        try await existingTap.switchDevice(to: deviceUID, preferredTapSourceDeviceUID: preferredSource)
-                        self.applyTapOutputState(to: existingTap, for: app.id, deviceUIDs: [deviceUID])
+                        try await self.moveTap(existingTap, to: .device(deviceUID), preferredTapSourceDeviceUID: preferredSource)
                         self.applyAutoEQToTap(existingTap)
                     } catch {
                         self.logger.error("Failed to re-route \(app.name) to \(deviceUID): \(error.localizedDescription)")
@@ -1823,9 +1855,7 @@ final class AudioEngine {
                 do {
                     let preferredTapSourceUID = self.preferredTapSourceDeviceUID(forOutputUIDs: [targetUID], isFollowsDefault: true)
                     // Its correction and gain, before it plays there
-                    self.prepareOutputs(of: tap, for: [targetUID])
-                    try await tap.switchDevice(to: targetUID, preferredTapSourceDeviceUID: preferredTapSourceUID)
-                    self.applyTapOutputState(to: tap, for: app.id, deviceUIDs: [targetUID])
+                    try await self.moveTap(tap, to: .device(targetUID), preferredTapSourceDeviceUID: preferredTapSourceUID)
                     self.applyAutoEQToTap(tap)
                 } catch {
                     self.logger.error("Failed to switch \(app.name) to \(targetUID): \(error.localizedDescription)")
@@ -1903,9 +1933,7 @@ final class AudioEngine {
                     do {
                         let preferredTapSourceUID = self.preferredTapSourceDeviceUID(forOutputUIDs: [fallbackUID], isFollowsDefault: true)
                         // Its correction and gain, before it plays there
-                        self.prepareOutputs(of: tap, for: [fallbackUID])
-                        try await tap.switchDevice(to: fallbackUID, preferredTapSourceDeviceUID: preferredTapSourceUID, sourceDeviceDead: true)
-                        self.applyTapOutputState(to: tap, for: tap.app.id, deviceUIDs: [fallbackUID])
+                        try await self.moveTap(tap, to: .device(fallbackUID), preferredTapSourceDeviceUID: preferredTapSourceUID, sourceDeviceDead: true)
                         self.applyAutoEQToTap(tap)
                     } catch {
                         self.logger.error("Failed to switch \(tap.app.name) to fallback: \(error.localizedDescription)")
@@ -1917,9 +1945,7 @@ final class AudioEngine {
                 for (tap, remainingUIDs) in multiModeTapsToUpdate {
                     do {
                         let preferredTapSourceUID = self.preferredTapSourceDeviceUID(forOutputUIDs: remainingUIDs, isFollowsDefault: self.tapSourceFollowsDefault(tap.app.id))
-                        self.prepareOutputs(of: tap, for: remainingUIDs)
-                        try await tap.updateDevices(to: remainingUIDs, preferredTapSourceDeviceUID: preferredTapSourceUID, sourceDeviceDead: true)
-                        self.applyTapOutputState(to: tap, for: tap.app.id, deviceUIDs: remainingUIDs)
+                        try await self.moveTap(tap, to: .devices(remainingUIDs), preferredTapSourceDeviceUID: preferredTapSourceUID, sourceDeviceDead: true)
                         // The first device may have changed, and with it the main chain's correction
                         self.applyAutoEQToTap(tap)
                         self.logger.debug("Removed \(deviceName) from \(tap.app.name) multi-device output")
@@ -1980,9 +2006,7 @@ final class AudioEngine {
                     do {
                         let preferredTapSourceUID = self.preferredTapSourceDeviceUID(forOutputUIDs: [deviceUID], isFollowsDefault: false)
                         // Its correction and gain, before it plays there
-                        self.prepareOutputs(of: tap, for: [deviceUID])
-                        try await tap.switchDevice(to: deviceUID, preferredTapSourceDeviceUID: preferredTapSourceUID)
-                        self.applyTapOutputState(to: tap, for: tap.app.id, deviceUIDs: [deviceUID])
+                        try await self.moveTap(tap, to: .device(deviceUID), preferredTapSourceDeviceUID: preferredTapSourceUID)
                         self.applyAutoEQToTap(tap)
                     } catch {
                         self.logger.error("Failed to switch \(tap.app.name) back to \(deviceName): \(error.localizedDescription)")
