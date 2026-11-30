@@ -364,10 +364,19 @@ struct EQManagerPresetChooser: View {
 
         return HStack(spacing: DesignTokens.Spacing.sm) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(entry.name)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(DesignTokens.Colors.textPrimary)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(entry.name)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(DesignTokens.Colors.textPrimary)
+                        .lineLimit(1)
+                    if settings.isAutoEQProfileUnopened(id: entry.id) {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .help("Added, not opened yet")
+                            .accessibilityLabel("Not opened yet")
+                    }
+                }
                 if !entry.measuredBy.isEmpty {
                     Text(entry.measuredBy)
                         .font(.system(size: 10))
@@ -580,8 +589,12 @@ struct EQManagerPresetChooser: View {
         guard downloadingID == nil else { return }
         errorMessage = nil
         downloadingID = entry.id
+        // Already in the library: downloading it again changes nothing, and adds no dot
+        let isNew = profileManager.libraryCopy(of: entry) == nil
         Task { @MainActor in
-            if await profileManager.downloadToLibrary(entry) == nil {
+            if let copy = await profileManager.downloadToLibrary(entry) {
+                if isNew { settings.markAutoEQProfileUnopened(id: copy.id) }
+            } else {
                 errorMessage = "Could not download \(entry.name)"
             }
             downloadingID = nil
@@ -599,7 +612,8 @@ struct EQManagerPresetChooser: View {
     }
 
     /// Reads the file first: a filter list then asks for its base rate, a graphic curve (in Hz)
-    /// is imported at once.
+    /// is imported at once and shows up in the list, marked as not opened yet. Importing opens
+    /// nothing: the preset shown stays shown.
     private func importFile(_ url: URL) {
         errorMessage = nil
         let didAccess = url.startAccessingSecurityScopedResource()
@@ -615,7 +629,9 @@ struct EQManagerPresetChooser: View {
             return
         }
         if let profile = profileManager.importProfile(from: url, name: name, baseRate: AutoEQBaseRate.lastImportRate) {
-            onChoose(profile)
+            settings.markAutoEQProfileUnopened(id: profile.id)
+            libraryRevision += 1
+            runSearch()
         } else {
             errorMessage = "Could not read \(url.lastPathComponent). Check the file format."
         }

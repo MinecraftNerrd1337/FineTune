@@ -38,6 +38,8 @@ struct EQManagerRootView: View {
     /// A filter list picked in the chooser: its base rate sheet opens once the chooser is gone.
     @State private var importAfterChooser: EQManagerImportRequest?
     @State private var importRequest: EQManagerImportRequest?
+    /// A filter list was imported from the chooser: the chooser comes back once the import sheet is gone.
+    @State private var chooserAfterImport = false
     @State private var isReplaceImporterPresented = false
     @State private var alertMessage: String?
     @State private var isSaveConfirmationPresented = false
@@ -703,6 +705,7 @@ struct EQManagerRootView: View {
     /// Shows `profile` in the top bar. When it is the compared preset, it moves there with its
     /// edits, and the comparison ends.
     private func show(_ profile: AutoEQProfile) {
+        settings.markAutoEQProfileOpened(id: profile.id)
         if let other = comparison.comparedEditor, other.original.id == profile.id {
             editor = other.isEditing ? other : EQManagerEditor(profile: profile)
             comparison.stopComparing()
@@ -715,6 +718,7 @@ struct EQManagerRootView: View {
     /// preset shown changes nothing.
     private func compare(with profile: AutoEQProfile) {
         guard let editor, profile.id != editor.original.id else { return }
+        settings.markAutoEQProfileOpened(id: profile.id)
         comparison.compare(with: profile, isEditing: editor.isEditing)
     }
 
@@ -727,6 +731,7 @@ struct EQManagerRootView: View {
         settings.unfavoriteAutoEQProfile(id: id)
         profileManager.history.clear(profileID: id)
         profileManager.deleteImportedProfile(id: id)
+        settings.markAutoEQProfileOpened(id: id)
         if editor?.original.id == id { editor = nil }
         if comparison.comparedEditor?.original.id == id { comparison.stopComparing() }
     }
@@ -753,7 +758,7 @@ struct EQManagerRootView: View {
                 presetChooser(purpose)
                     .preferredColorScheme(settings.appSettings.appearance.swiftUIColorScheme)
             }
-            .sheet(item: $importRequest) { request in
+            .sheet(item: $importRequest, onDismiss: afterImport) { request in
                 importSheet(request)
                     .preferredColorScheme(settings.appSettings.appearance.swiftUIColorScheme)
             }
@@ -770,6 +775,12 @@ struct EQManagerRootView: View {
         importRequest = request
     }
 
+    private func afterImport() {
+        guard chooserAfterImport else { return }
+        chooserAfterImport = false
+        chooserPurpose = .select
+    }
+
     private func importSheet(_ request: EQManagerImportRequest) -> EQManagerImportSheet {
         EQManagerImportSheet(
             request: request,
@@ -781,6 +792,8 @@ struct EQManagerRootView: View {
         )
     }
 
+    /// Imports a filter list as a new preset, marked as not opened yet. The preset shown stays
+    /// shown, and the chooser comes back with the new preset in it.
     private func importFilterList(_ request: EQManagerImportRequest, baseRate: Double) {
         let didAccess = request.url.startAccessingSecurityScopedResource()
         defer { if didAccess { request.url.stopAccessingSecurityScopedResource() } }
@@ -789,7 +802,8 @@ struct EQManagerRootView: View {
             return
         }
         AutoEQBaseRate.lastImportRate = baseRate
-        editor = EQManagerEditor(profile: profile)
+        settings.markAutoEQProfileUnopened(id: profile.id)
+        chooserAfterImport = true
     }
 
     private func showNoPreset() {

@@ -216,6 +216,7 @@ final class SettingsManager {
         // Per-device AutoEQ headphone correction
         var deviceAutoEQ: [String: AutoEQSelection] = [:]  // deviceUID → selection
         var favoriteAutoEQProfiles: Set<String> = []  // profile IDs
+        var unopenedAutoEQProfiles: Set<String> = []  // imported presets not shown yet in the EQ Manager
         var autoEQPreampEnabled: Bool = true  // Use profile preamp vs bypass (rely on limiter)
         var autoEQUserProfiles: [String: AutoEQProfile] = [:]  // profile ID → preset created or edited in the EQ Manager
         var eqManagerWindowFrame: String? = nil  // NSWindow frame descriptor of the EQ Manager window
@@ -279,6 +280,7 @@ final class SettingsManager {
             hiddenInputDeviceUIDs = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenInputDeviceUIDs) ?? []
             deviceAutoEQ = try c.decodeIfPresent([String: AutoEQSelection].self, forKey: .deviceAutoEQ) ?? [:]
             favoriteAutoEQProfiles = try c.decodeIfPresent(Set<String>.self, forKey: .favoriteAutoEQProfiles) ?? []
+            unopenedAutoEQProfiles = try c.decodeIfPresent(Set<String>.self, forKey: .unopenedAutoEQProfiles) ?? []
             autoEQPreampEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoEQPreampEnabled) ?? true
             autoEQUserProfiles = try c.decodeIfPresent([String: AutoEQProfile].self, forKey: .autoEQUserProfiles) ?? [:]
             eqManagerWindowFrame = try c.decodeIfPresent(String.self, forKey: .eqManagerWindowFrame)
@@ -924,6 +926,22 @@ final class SettingsManager {
 
     var favoriteAutoEQProfileIDs: Set<String> {
         settings.favoriteAutoEQProfiles
+    }
+
+    /// A preset imported and not shown yet in the EQ Manager: the preset list marks it with a dot.
+    func isAutoEQProfileUnopened(id: String) -> Bool {
+        settings.unopenedAutoEQProfiles.contains(id)
+    }
+
+    func markAutoEQProfileUnopened(id: String) {
+        guard settings.unopenedAutoEQProfiles.insert(id).inserted else { return }
+        scheduleSave()
+    }
+
+    /// Shown in the EQ Manager, or deleted.
+    func markAutoEQProfileOpened(id: String) {
+        guard settings.unopenedAutoEQProfiles.remove(id) != nil else { return }
+        scheduleSave()
     }
 
     /// Devices whose AutoEQ selection is this profile.
