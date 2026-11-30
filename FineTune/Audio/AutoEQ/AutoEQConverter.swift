@@ -33,6 +33,9 @@ nonisolated enum AutoEQConverter {
         /// When set: the fewest bands (up to `bandCount`) whose curve stays within this error.
         var toleranceDB: Double?
         var maxQ = 10.0
+        /// Largest gain of a fitted band, either way, in dB (`maxGainRange`). Lower keeps the
+        /// bands gentler at the cost of following steep parts of the curve less closely.
+        var maxGainDB = AutoEQConverter.maxGainRange.lowerBound
         var allowsShelves = true
         /// Base rate of the new filter list, 0 for analog filters (see `AutoEQBaseRate`).
         var baseRate = AutoEQBaseRate.autoEQDefault
@@ -42,6 +45,8 @@ nonisolated enum AutoEQConverter {
     static let graphicPointCounts = [127, 256, 512, 1024]
     static let maxBandCount = 32
     static let maxQChoices: [Double] = [3, 5, 7, 10, 15, 20, 30]
+    /// Choices of the largest band gain: from 12 dB (the default) to the largest a band can have.
+    static let maxGainRange: ClosedRange<Double> = 12...Double(AutoEQFilter.gainRange.upperBound)
     static let toleranceChoices: [Double] = [0.05, 0.1, 0.2, 0.5, 1]
     /// Lowest Q of fitted bands (about 5.7 octaves).
     static let minFittedQ = 0.18
@@ -80,7 +85,9 @@ nonisolated enum AutoEQConverter {
         let problem = AutoEQFitProblem(
             frequencies: frequencies, target: target, baseRate: options.baseRate > 0 ? options.baseRate : nil,
             frequencyRange: AutoEQResponse.minFrequency...AutoEQResponse.maxFrequency,
-            qRange: minFittedQ...maxQ, allowsShelves: options.allowsShelves)
+            qRange: minFittedQ...maxQ,
+            maxGainDB: min(max(options.maxGainDB, maxGainRange.lowerBound), maxGainRange.upperBound),
+            allowsShelves: options.allowsShelves)
         let bandCount = min(max(options.bandCount, 1), maxBandCount)
         let fitter = AutoEQCurveFitter(problem: problem, maxBands: 3 * bandCount + 1)
         fitter.progress = progress

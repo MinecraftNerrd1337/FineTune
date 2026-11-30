@@ -122,6 +122,7 @@ struct EQManagerConvertSheet: View {
     @State private var usesTolerance = false
     @State private var toleranceDB = 0.1
     @State private var maxQ = 10.0
+    @State private var maxGainDB = AutoEQConverter.maxGainRange.lowerBound
     @State private var allowsShelves = true
     @State private var baseRate = AutoEQBaseRate.autoEQDefault
     @State private var name = ""
@@ -138,6 +139,7 @@ struct EQManagerConvertSheet: View {
         var usesTolerance: Bool
         var toleranceDB: Double
         var maxQ: Double
+        var maxGainDB: Double
         var allowsShelves: Bool
         var baseRate: Double
     }
@@ -145,7 +147,7 @@ struct EQManagerConvertSheet: View {
     private var settings: Settings {
         Settings(
             pointCount: pointCount, bandCount: bandCount, usesTolerance: usesTolerance, toleranceDB: toleranceDB,
-            maxQ: maxQ, allowsShelves: allowsShelves, baseRate: baseRate)
+            maxQ: maxQ, maxGainDB: maxGainDB, allowsShelves: allowsShelves, baseRate: baseRate)
     }
 
     var body: some View {
@@ -253,6 +255,19 @@ struct EQManagerConvertSheet: View {
                     .controlSize(.small)
                     .frame(width: 90)
                     .help("Narrow bands follow sharp details more closely but ring longer")
+                }
+                GridRow {
+                    optionLabel("Max gain")
+                    HStack(spacing: DesignTokens.Spacing.xs) {
+                        Slider(value: $maxGainDB, in: AutoEQConverter.maxGainRange, step: 1)
+                            .controlSize(.small)
+                            .frame(width: 160)
+                        Text(String(format: "±%.0f dB", maxGainDB))
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(DesignTokens.Colors.textPrimary)
+                    }
+                    .help("Largest boost or cut of a band. Higher follows steep parts of the curve more closely; lower keeps the bands gentler.")
                 }
                 GridRow {
                     optionLabel("Shelves")
@@ -390,7 +405,7 @@ struct EQManagerConvertSheet: View {
         case .toParametric, .changeBandCount:
             let options = AutoEQConverter.ParametricOptions(
                 bandCount: bandCount, toleranceDB: usesTolerance ? toleranceDB : nil, maxQ: maxQ,
-                allowsShelves: allowsShelves, baseRate: baseRate)
+                maxGainDB: maxGainDB, allowsShelves: allowsShelves, baseRate: baseRate)
             run.start { progress in
                 try AutoEQConverter.parametric(from: source, options: options, progress: progress)
             }

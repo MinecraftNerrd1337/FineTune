@@ -218,6 +218,29 @@ struct AutoEQConverterTests {
         #expect(abs(profile.preampDB - -4) < 0.05)
     }
 
+    @Test("No band goes beyond the chosen gain; a higher limit follows a steep peak closer")
+    func maxGain() throws {
+        // A narrow 20 dB peak: one band can follow it only beyond 12 dB
+        let steep = [AutoEQFilter(type: .peaking, frequency: 3000, gainDB: 20, q: 4)]
+        let graphic = AutoEQConverter.graphic(from: preset(steep, baseRate: 48_000), pointCount: 1024).profile
+        var options = AutoEQConverter.ParametricOptions(bandCount: 1, baseRate: 48_000)
+        options.effort = .quick
+        #expect(options.maxGainDB == 12)
+
+        let gentle = try AutoEQConverter.parametric(from: graphic, options: options)
+        #expect(gentle.profile.filters.allSatisfy { abs($0.gainDB) <= 12.0001 })
+
+        options.maxGainDB = 24
+        let full = try AutoEQConverter.parametric(from: graphic, options: options)
+        #expect(full.profile.filters.contains { abs($0.gainDB) > 12 })
+        #expect(full.accuracy.maxErrorDB < gentle.accuracy.maxErrorDB)
+
+        // Below 12 dB is not offered
+        options.maxGainDB = 6
+        let clamped = try AutoEQConverter.parametric(from: graphic, options: options)
+        #expect(clamped.profile.filters.contains { abs($0.gainDB) > 6.5 })
+    }
+
     @Test("The fewest bands within a tolerance")
     func fewestBands() throws {
         let threeBands = [
