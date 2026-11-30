@@ -3,11 +3,15 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Sheet of the EQ Manager window: pick the preset to view, create an empty one,
-/// or import a ParametricEQ.txt or GraphicEQ.txt file (AutoEQ, Wavelet, Equalizer APO).
-/// The library lists the user's presets, then the templates (imported files and downloaded
-/// catalog profiles), whose changes are saved as new presets. Folders, listed first, sort
-/// presets and templates; a preset's right-click menu moves it in or out of one.
+/// Sheet of the EQ Manager window: pick the preset to view, create an empty one, import a
+/// ParametricEQ.txt or GraphicEQ.txt file (AutoEQ, Wavelet, Equalizer APO), or search the
+/// AutoEQ catalog in a sheet of its own.
+///
+/// The library is sorted in folders, picked in a sidebar on the left: Favorites, Default, which
+/// holds every preset not put in another folder, then the user's folders. The sidebar can be
+/// kept open, or shown while the pointer is on its button, to pick a folder in one click. Each
+/// folder lists its presets, then its templates (imported files and downloaded catalog
+/// profiles), whose changes are saved as new presets. A search looks through every folder.
 @MainActor
 struct EQManagerPresetChooser: View {
     @Bindable var settings: SettingsManager
@@ -41,10 +45,7 @@ struct EQManagerPresetChooser: View {
     }
 
     @State private var mode: Mode = .choose
-    /// Searches the user's library by default; the AutoEQ catalog is opt-in.
-    @State private var scope: AutoEQSearchScope = .library
-    @State private var downloadingID: String?
-    /// Bumped after a download so rows re-read the library.
+    /// Bumped after a download or an import so rows re-read the library.
     @State private var libraryRevision = 0
     @State private var searchText = ""
     @State private var debouncedQuery = ""
@@ -56,18 +57,35 @@ struct EQManagerPresetChooser: View {
     @State private var loadingID: String?
     @State private var errorMessage: String?
     @State private var isImporterPresented = false
+    @State private var isCatalogPresented = false
 
     /// The name asked for a new folder or a renamed one
     @State private var folderPrompt: FolderPrompt?
     @State private var folderName = ""
+
+    /// The sidebar stays open; otherwise it shows while the pointer is on its button or on it
+    @AppStorage("EQManagerFolderSidebarPinned") private var isSidebarPinned = true
+    /// The folder listed: see `LibraryFolder`
+    @AppStorage("EQManagerSelectedFolder") private var selectedFolderKey = LibraryFolder.defaultFolder.key
+    @State private var isSidebarPeeking = false
+    @State private var isPointerOnSidebarButton = false
+    @State private var isPointerOnSidebar = false
+    /// The folder a dragged preset is over
+    @State private var dropTargetKey: String?
 
     @State private var newName = ""
     @State private var newKind: AutoEQPresetKind = .parametric
     @State private var newEngine: AutoEQCorrectionEngine = .minimumPhaseFIR
     @FocusState private var isSearchFocused: Bool
 
-    /// Wide enough for most headphone names in full.
-    private static let size = CGSize(width: 600, height: 520)
+    /// Wide enough for most headphone names in full, beside the sidebar when it stays open.
+    private static let listWidth: CGFloat = 600
+    private static let sidebarWidth: CGFloat = 190
+    private static let height: CGFloat = 520
+
+    private var width: CGFloat {
+        mode == .choose && isSidebarPinned ? Self.listWidth + Self.sidebarWidth : Self.listWidth
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -76,41 +94,105 @@ struct EQManagerPresetChooser: View {
             case .create: createView
             }
         }
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(width: width, height: Self.height)
         .fileImporter(isPresented: $isImporterPresented, allowedContentTypes: [.plainText]) { result in
             if case .success(let url) = result { importFile(url) }
         }
+    }
+
+    // MARK: - Folders
+
+    /// An entry of the sidebar.
+    enum LibraryFolder: Equatable {
+        case favorites
+        /// Every preset not put in another folder
+        case defaultFolder
+        case folder(id: String)
+
+        var key: String {
+            switch self {
+            case .favorites: "favorites"
+            case .defaultFolder: "default"
+            case .folder(let id): "folder/\(id)"
+            }
+        }
+
+        init(key: String) {
+            switch key {
+            case "favorites": self = .favorites
+            case let key where key.hasPrefix("folder/"): self = .folder(id: String(key.dropFirst("folder/".count)))
+            default: self = .defaultFolder
+            }
+        }
+
+        /// The user's folder a new preset goes in, when it is the one listed
+        var userFolderID: String? {
+            if case .folder(let id) = self { return id }
+            return nil
+        }
+    }
+
+    /// The folder listed, Default if the one saved was deleted.
+    private var selectedFolder: LibraryFolder {
+        let folder = LibraryFolder(key: selectedFolderKey)
+        if case .folder(let id) = folder, !settings.autoEQPresetFolders.contains(where: { $0.id == id }) {
+            return .defaultFolder
+        }
+        return folder
+    }
+
+    private func select(_ folder: LibraryFolder) {
+        selectedFolderKey = folder.key
+        searchText = ""
+        isSidebarPeeking = false
     }
 
     // MARK: - Choose
 
     private var chooseView: some View {
         VStack(spacing: 0) {
-            header(title)
+            titleBar
 
-            searchField
-                .padding(.horizontal, DesignTokens.Spacing.lg)
-                .padding(.bottom, DesignTokens.Spacing.sm)
-
-            Picker("Search in", selection: $scope) {
-                ForEach(AutoEQSearchScope.allCases) { Text($0.displayName).tag($0) }
+            HStack(spacing: 0) {
+                if isSidebarPinned {
+                    sidebar
+                    Divider()
+                }
+                VStack(spacing: 0) {
+                    searchField
+                        .padding(.horizontal, DesignTokens.Spacing.lg)
+                        .padding(.bottom, DesignTokens.Spacing.sm)
+                    Divider()
+                    list
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red.opacity(0.9))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, DesignTokens.Spacing.lg)
+                            .padding(.top, DesignTokens.Spacing.xs)
+                    }
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, DesignTokens.Spacing.lg)
-            .padding(.bottom, DesignTokens.Spacing.sm)
-
-            Divider()
-
-            list
-
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.red.opacity(0.9))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, DesignTokens.Spacing.lg)
-                    .padding(.top, DesignTokens.Spacing.xs)
+            .overlay(alignment: .topLeading) {
+                // Shown while the pointer is on the sidebar button or on the sidebar itself
+                if !isSidebarPinned && isSidebarPeeking {
+                    sidebar
+                        .background(.regularMaterial)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(DesignTokens.Colors.textTertiary.opacity(0.2))
+                        )
+                        .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
+                        .padding(.leading, DesignTokens.Spacing.xs)
+                        .padding(.bottom, DesignTokens.Spacing.xs)
+                        .onHover { isOn in
+                            isPointerOnSidebar = isOn
+                            if !isOn { hidePeekSoon() }
+                        }
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
             }
 
             Divider()
@@ -123,9 +205,9 @@ struct EQManagerPresetChooser: View {
                     }
                     Button("Import File...") { isImporterPresented = true }
                         .help("A ParametricEQ.txt or GraphicEQ.txt file from AutoEQ, Wavelet or Equalizer APO")
-                    Button("New Folder...") { askFolderName(.create(movingProfileID: nil)) }
-                        .help("A folder to sort presets, for example the ones of one pair of headphones")
                 }
+                Button("Search AutoEQ Catalog...") { isCatalogPresented = true }
+                    .help("Thousands of headphones measured by the AutoEQ project")
                 Spacer()
                 Button("Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
@@ -142,7 +224,6 @@ struct EQManagerPresetChooser: View {
             }
         }
         .onChange(of: debouncedQuery) { _, _ in runSearch() }
-        .onChange(of: scope) { _, _ in runSearch() }
         .confirmationDialog(
             "Delete “\(deleteCandidate?.name ?? "")”?",
             isPresented: Binding(get: { deleteCandidate != nil }, set: { if !$0 { deleteCandidate = nil } }),
@@ -162,9 +243,246 @@ struct EQManagerPresetChooser: View {
             Button(folderPromptAction) { commitFolderName() }
             Button("Cancel", role: .cancel) {}
         }
+        .sheet(isPresented: $isCatalogPresented) {
+            EQManagerCatalogSearch(
+                settings: settings,
+                profileManager: profileManager,
+                targetFolderID: selectedFolder.userFolderID,
+                onChoose: { entry in
+                    isCatalogPresented = false
+                    choose(entry)
+                },
+                onExport: { entry in export(entry) },
+                onClose: {
+                    isCatalogPresented = false
+                    libraryRevision += 1
+                }
+            )
+        }
     }
 
-    // MARK: - Folders
+    /// The title, after the button that shows or hides the sidebar.
+    private var titleBar: some View {
+        HStack(spacing: DesignTokens.Spacing.sm) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isSidebarPinned.toggle()
+                    isSidebarPeeking = false
+                }
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 13))
+                    .foregroundStyle(isSidebarPinned ? DesignTokens.Colors.textPrimary : DesignTokens.Colors.textSecondary)
+                    .frame(width: 26, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isSidebarPinned ? "Hide the folders" : "Keep the folders open")
+            .accessibilityLabel(isSidebarPinned ? "Hide folders" : "Show folders")
+            .onHover { isOn in
+                isPointerOnSidebarButton = isOn
+                if isOn && !isSidebarPinned {
+                    withAnimation(.easeOut(duration: 0.15)) { isSidebarPeeking = true }
+                } else if !isOn {
+                    hidePeekSoon()
+                }
+            }
+
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DesignTokens.Colors.textPrimary)
+            if !isSidebarPinned {
+                Text(displayName(of: selectedFolder))
+                    .font(.system(size: 12))
+                    .foregroundStyle(DesignTokens.Colors.textTertiary)
+                    .lineLimit(1)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, DesignTokens.Spacing.md)
+        .padding(.top, DesignTokens.Spacing.md)
+        .padding(.bottom, DesignTokens.Spacing.sm)
+    }
+
+    /// Lets the pointer go from the button to the sidebar without it closing in between.
+    private func hidePeekSoon() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !isPointerOnSidebarButton && !isPointerOnSidebar else { return }
+            withAnimation(.easeIn(duration: 0.15)) { isSidebarPeeking = false }
+        }
+    }
+
+    // MARK: - Sidebar
+
+    private var sidebar: some View {
+        let folders = settings.autoEQPresetFolders
+        let hasFavorites = !settings.favoriteAutoEQProfileIDs.isEmpty
+        return VStack(spacing: 0) {
+            HStack {
+                Text("FOLDERS")
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(1.0)
+                    .foregroundStyle(DesignTokens.Colors.textTertiary)
+                Spacer()
+                Button {
+                    askFolderName(.create(movingProfileID: nil))
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 13))
+                        .foregroundStyle(DesignTokens.Colors.textSecondary)
+                        .frame(width: 26, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New Folder")
+                .accessibilityLabel("New Folder")
+            }
+            .padding(.leading, DesignTokens.Spacing.md)
+            .padding(.trailing, DesignTokens.Spacing.xs)
+            .padding(.vertical, DesignTokens.Spacing.xs)
+
+            ScrollView {
+                VStack(spacing: 2) {
+                    if hasFavorites {
+                        sidebarRow(.favorites)
+                    }
+                    sidebarRow(.defaultFolder)
+                    ForEach(folders) { folder in
+                        sidebarRow(.folder(id: folder.id))
+                    }
+                }
+                .padding(.horizontal, DesignTokens.Spacing.xs)
+                .padding(.bottom, DesignTokens.Spacing.sm)
+                .frame(maxWidth: .infinity, alignment: .top)
+            }
+            // A right click in the empty space below the folders
+            .contextMenu {
+                Button("New Folder...") { askFolderName(.create(movingProfileID: nil)) }
+            }
+        }
+        .frame(width: Self.sidebarWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func displayName(of folder: LibraryFolder) -> String {
+        switch folder {
+        case .favorites: "Favorites"
+        case .defaultFolder: "Default"
+        case .folder(let id): settings.autoEQPresetFolders.first { $0.id == id }?.name ?? "Default"
+        }
+    }
+
+    private func folderIcon(of folder: LibraryFolder, isSelected: Bool) -> String {
+        switch folder {
+        case .favorites: "star"
+        case .defaultFolder: "tray"
+        case .folder: isSelected ? "folder.fill" : "folder"
+        }
+    }
+
+    /// The library profiles a folder lists.
+    private func profiles(in folder: LibraryFolder) -> [AutoEQProfile] {
+        let _ = libraryRevision
+        switch folder {
+        case .favorites:
+            return []
+        case .defaultFolder:
+            let filed = Set(settings.autoEQPresetFolders.flatMap(\.profileIDs))
+            return profileManager.localProfiles.filter { !filed.contains($0.id) }
+        case .folder(let id):
+            let ids = Set(settings.autoEQPresetFolders.first { $0.id == id }?.profileIDs ?? [])
+            return profileManager.localProfiles.filter { ids.contains($0.id) }
+        }
+    }
+
+    /// The favorites, also catalog profiles not downloaded, sorted by name.
+    private var favoriteEntries: [AutoEQCatalogEntry] {
+        settings.favoriteAutoEQProfileIDs
+            .compactMap { libraryOrCatalogEntry($0) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func count(of folder: LibraryFolder) -> Int {
+        folder == .favorites ? favoriteEntries.count : profiles(in: folder).count
+    }
+
+    /// A folder of the sidebar: a click lists it, a preset dropped on it moves there (on
+    /// Favorites: is added to them), and a user folder's right-click menu renames or deletes it.
+    private func sidebarRow(_ folder: LibraryFolder) -> some View {
+        let isSelected = selectedFolder == folder
+        let hoverID = "sidebar/\(folder.key)"
+        let isHovered = hoveredID == hoverID
+        let isDropTarget = dropTargetKey == folder.key
+        let hasUnopened = folder != .favorites
+            && profiles(in: folder).contains { settings.isAutoEQProfileUnopened(id: $0.id) }
+        let folderCount = count(of: folder)
+
+        return HStack(spacing: DesignTokens.Spacing.sm) {
+            Image(systemName: folderIcon(of: folder, isSelected: isSelected))
+                .font(.system(size: 12))
+                .foregroundStyle(isSelected ? Color.accentColor : DesignTokens.Colors.textSecondary)
+                .frame(width: 16)
+            Text(displayName(of: folder))
+                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(DesignTokens.Colors.textPrimary)
+                .lineLimit(1)
+            if hasUnopened {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 6, height: 6)
+                    .help("Holds presets not opened yet")
+            }
+            Spacer(minLength: 0)
+            Text("\(folderCount)")
+                .font(.system(size: 10))
+                .foregroundStyle(DesignTokens.Colors.textTertiary)
+        }
+        .padding(.horizontal, DesignTokens.Spacing.sm)
+        .frame(height: 28)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.accentColor.opacity(isDropTarget ? 0.28 : isSelected ? 0.14 : isHovered ? 0.08 : 0))
+        )
+        .contentShape(Rectangle())
+        .onHover { hoveredID = $0 ? hoverID : (hoveredID == hoverID ? nil : hoveredID) }
+        .onTapGesture { select(folder) }
+        .dropDestination(for: String.self) { ids, _ in
+            drop(ids, on: folder)
+        } isTargeted: { isOn in
+            dropTargetKey = isOn ? folder.key : (dropTargetKey == folder.key ? nil : dropTargetKey)
+        }
+        .accessibilityAddTraits(isSelected ? AccessibilityTraits([.isButton, .isSelected]) : .isButton)
+        .accessibilityLabel("\(displayName(of: folder)), \(folderCount == 1 ? "1 preset" : "\(folderCount) presets")")
+        .contextMenu {
+            if case .folder(let id) = folder {
+                Button("Rename...") { askFolderName(.rename(folderID: id)) }
+                Button("Delete Folder") { deleteFolder(id) }
+                Divider()
+            }
+            Button("New Folder...") { askFolderName(.create(movingProfileID: nil)) }
+        }
+    }
+
+    /// Presets of the library dropped on a folder.
+    private func drop(_ ids: [String], on folder: LibraryFolder) -> Bool {
+        let local = ids.filter { profileManager.profile(for: $0)?.source.isLocal == true }
+        guard !local.isEmpty else { return false }
+        for id in local {
+            switch folder {
+            case .favorites: settings.favoriteAutoEQProfile(id: id)
+            case .defaultFolder: settings.moveAutoEQProfile(id: id, toFolder: nil)
+            case .folder(let folderID): settings.moveAutoEQProfile(id: id, toFolder: folderID)
+            }
+        }
+        return true
+    }
+
+    /// Deletes the folder only: its presets go back to Default.
+    private func deleteFolder(_ id: String) {
+        if selectedFolder == .folder(id: id) { selectedFolderKey = LibraryFolder.defaultFolder.key }
+        settings.deleteAutoEQPresetFolder(id: id)
+    }
 
     private var folderPromptTitle: String {
         if case .rename = folderPrompt { return "Rename Folder" }
@@ -200,60 +518,16 @@ struct EQManagerPresetChooser: View {
         folderPrompt = nil
     }
 
-    /// The library profiles of a folder, sorted by name; a deleted one is left out.
-    private func entries(of folder: AutoEQPresetFolder) -> [AutoEQCatalogEntry] {
-        folder.profileIDs
-            .compactMap { profileManager.profile(for: $0) }
-            .filter { $0.source.isLocal }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            .map { libraryEntry($0) }
-    }
-
-    /// A folder, opened or closed with a click; its right-click menu renames or deletes it.
-    private func folderRow(_ folder: AutoEQPresetFolder, count: Int) -> some View {
-        let hoverID = "folder/\(folder.id)"
-        let isHovered = hoveredID == hoverID
-        return HStack(spacing: DesignTokens.Spacing.sm) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(DesignTokens.Colors.textTertiary)
-                .rotationEffect(.degrees(folder.isExpanded ? 90 : 0))
-                .frame(width: 10)
-            Image(systemName: folder.isExpanded ? "folder" : "folder.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(Color.accentColor)
-            Text(folder.name)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(DesignTokens.Colors.textPrimary)
-                .lineLimit(1)
-            Spacer()
-            Text("\(count)")
-                .font(.system(size: 10))
-                .foregroundStyle(DesignTokens.Colors.textTertiary)
-        }
-        .padding(.horizontal, DesignTokens.Spacing.sm)
-        .frame(height: 30)
-        .background(rowBackground(isSelected: false, isHovered: isHovered))
-        .contentShape(Rectangle())
-        .onHover { hoveredID = $0 ? hoverID : (hoveredID == hoverID ? nil : hoveredID) }
-        .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.15)) {
-                settings.setAutoEQPresetFolderExpanded(id: folder.id, !folder.isExpanded)
-            }
-        }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("\(folder.name), folder, \(count == 1 ? "1 preset" : "\(count) presets")")
-        .accessibilityValue(folder.isExpanded ? "Open" : "Closed")
-        .contextMenu {
-            Button("Rename...") { askFolderName(.rename(folderID: folder.id)) }
-            Button("Delete Folder") { settings.deleteAutoEQPresetFolder(id: folder.id) }
-                .help("Its presets are kept, out of any folder")
+    /// Puts a preset just added in the folder listed, when it is one of the user's.
+    private func fileInSelectedFolder(_ profileID: String) {
+        if let folderID = selectedFolder.userFolderID {
+            settings.moveAutoEQProfile(id: profileID, toFolder: folderID)
         }
     }
 
     /// For a preset's right-click menu: the folders it can be moved to, and the one it is in.
     private func folderMenu(for entry: AutoEQCatalogEntry) -> EQManagerPresetMenu.FolderMenu? {
-        guard allowsCreation, profileManager.profile(for: entry.id)?.source.isLocal == true else { return nil }
+        guard profileManager.profile(for: entry.id)?.source.isLocal == true else { return nil }
         return EQManagerPresetMenu.FolderMenu(
             folders: settings.autoEQPresetFolders.map { (id: $0.id, name: $0.name) },
             currentFolderID: settings.autoEQPresetFolderID(containing: entry.id),
@@ -330,7 +604,7 @@ struct EQManagerPresetChooser: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
                 .foregroundStyle(DesignTokens.Colors.textTertiary)
-            TextField(scope == .library ? "Search my library..." : "Search the AutoEQ catalog...", text: $searchText)
+            TextField("Search my library...", text: $searchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
                 .focused($isSearchFocused)
@@ -354,20 +628,8 @@ struct EQManagerPresetChooser: View {
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
-                if debouncedQuery.isEmpty && scope == .catalog {
-                    emptyMessage(catalogHint)
-                } else if debouncedQuery.isEmpty {
-                    let favorites = settings.favoriteAutoEQProfileIDs
-                        .compactMap { profileManager.entry(for: $0) }
-                        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-                    let folders = settings.autoEQPresetFolders
-                    let filedIDs = Set(folders.flatMap(\.profileIDs))
-                    let presets = profileManager.localPresets
-                        .filter { !filedIDs.contains($0.id) }
-                        .map { libraryEntry($0) }
-                    let templates = profileManager.localTemplates
-                        .filter { !filedIDs.contains($0.id) }
-                        .map { libraryEntry($0) }
+                if debouncedQuery.isEmpty {
+                    let folder = selectedFolder
                     let shown = shownEntry
                     let base = basePresetID.flatMap { libraryOrCatalogEntry($0) }
                     let hasShortcuts = shown != nil || base != nil
@@ -380,33 +642,32 @@ struct EQManagerPresetChooser: View {
                     if let base {
                         row(base, hoverKey: "base")
                     }
-                    // A favorite is listed twice (in Favorites and in its own section): each row
-                    // gets an identity of its own, or the lazy stack leaves a blank row
-                    if !favorites.isEmpty {
-                        sectionTitle("Favorites", isFirst: !hasShortcuts)
-                        ForEach(favorites.map { SectionEntry(section: "favorites", entry: $0) }) { row($0.entry) }
-                    }
-                    // Folders first, in My Presets: they can hold templates too
-                    if !presets.isEmpty || !folders.isEmpty {
-                        sectionTitle("My Presets", isFirst: !hasShortcuts && favorites.isEmpty)
-                        ForEach(folders) { folder in
-                            let folderEntries = entries(of: folder)
-                            folderRow(folder, count: folderEntries.count)
-                            if folder.isExpanded {
-                                ForEach(folderEntries.map { SectionEntry(section: "folder-\(folder.id)", entry: $0) }) {
-                                    row($0.entry)
-                                        .padding(.leading, DesignTokens.Spacing.lg)
-                                }
-                            }
+
+                    if folder == .favorites {
+                        let favorites = favoriteEntries
+                        if favorites.isEmpty {
+                            emptyMessage("No favorites. Click the star of a preset to add it here.")
+                        } else {
+                            sectionTitle("Favorites", isFirst: !hasShortcuts)
+                            ForEach(favorites.map { SectionEntry(section: "favorites", entry: $0) }) { row($0.entry) }
                         }
-                        ForEach(presets.map { SectionEntry(section: "presets", entry: $0) }) { row($0.entry) }
-                    }
-                    if !templates.isEmpty {
-                        sectionTitle("Templates", isFirst: !hasShortcuts && favorites.isEmpty && presets.isEmpty && folders.isEmpty)
-                        ForEach(templates.map { SectionEntry(section: "templates", entry: $0) }) { row($0.entry) }
-                    }
-                    if favorites.isEmpty && presets.isEmpty && templates.isEmpty && folders.isEmpty {
-                        emptyMessage("No presets yet. Create one, import a file, or download one from the AutoEQ catalog.")
+                    } else {
+                        let folderProfiles = profiles(in: folder)
+                        let presets = folderProfiles.filter { !$0.isTemplate }.map { libraryEntry($0) }
+                        let templates = folderProfiles.filter(\.isTemplate).map { libraryEntry($0) }
+                        if !presets.isEmpty {
+                            sectionTitle("Presets", isFirst: !hasShortcuts)
+                            ForEach(presets.map { SectionEntry(section: "presets", entry: $0) }) { row($0.entry) }
+                        }
+                        if !templates.isEmpty {
+                            sectionTitle("Templates", isFirst: !hasShortcuts && presets.isEmpty)
+                            ForEach(templates.map { SectionEntry(section: "templates", entry: $0) }) { row($0.entry) }
+                        }
+                        if presets.isEmpty && templates.isEmpty {
+                            emptyMessage(folder == .defaultFolder
+                                ? "No presets here. Create one, import a file, or search the AutoEQ catalog."
+                                : "This folder is empty. Drag presets onto it in the sidebar, or move them here from their right-click menu.")
+                        }
                     }
                 } else if searchResult.entries.isEmpty {
                     emptyMessage("No presets found")
@@ -426,7 +687,7 @@ struct EQManagerPresetChooser: View {
         .frame(maxHeight: .infinity)
     }
 
-    /// The preset shown, listed before Favorites.
+    /// The preset shown, listed first.
     private var shownEntry: AutoEQCatalogEntry? {
         guard onDeselect != nil, let id = selectedPresetID else { return nil }
         return libraryOrCatalogEntry(id)
@@ -436,20 +697,9 @@ struct EQManagerPresetChooser: View {
         profileManager.entry(for: id) ?? profileManager.profile(for: id).map { libraryEntry($0) }
     }
 
+    /// A library profile as a row.
     private func libraryEntry(_ profile: AutoEQProfile) -> AutoEQCatalogEntry {
         AutoEQCatalogEntry(id: profile.id, name: profile.name, measuredBy: profileManager.libraryLabel(of: profile), relativePath: "")
-    }
-
-    private var catalogHint: String {
-        let count = profileManager.catalogEntries.count
-        switch profileManager.catalogState {
-        case .loading where count == 0:
-            return "Loading the AutoEQ catalog..."
-        default:
-            return count > 0
-                ? "Type to search \(count) headphones in the AutoEQ catalog"
-                : "The AutoEQ catalog is not available right now"
-        }
     }
 
     private func emptyMessage(_ text: String) -> some View {
@@ -459,10 +709,11 @@ struct EQManagerPresetChooser: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .padding(.vertical, DesignTokens.Spacing.lg)
+            .padding(.horizontal, DesignTokens.Spacing.lg)
     }
 
     private func runSearch() {
-        searchResult = profileManager.search(query: debouncedQuery, limit: 100, scope: scope)
+        searchResult = profileManager.search(query: debouncedQuery, limit: 100, scope: .library)
     }
 
     /// A row of one section of the library list.
@@ -484,7 +735,8 @@ struct EQManagerPresetChooser: View {
     }
 
     /// A preset; `hoverKey` sets a shortcut row apart from the same preset in its section.
-    /// `onDeselect` adds a cross on hover to the preset shown.
+    /// `onDeselect` adds a cross on hover to the preset shown. A preset of the library can be
+    /// dragged onto a folder of the sidebar.
     private func row(
         _ entry: AutoEQCatalogEntry,
         hoverKey: String? = nil,
@@ -496,8 +748,7 @@ struct EQManagerPresetChooser: View {
         let isHovered = hoveredID == hoverID && !isBase
         let isFavorite = settings.isAutoEQFavorite(id: entry.id)
         let _ = libraryRevision
-        let isCatalogEntry = profileManager.profile(for: entry.id)?.source.isLocal != true
-            && profileManager.catalogEntry(for: entry.id) != nil
+        let isLocal = profileManager.profile(for: entry.id)?.source.isLocal == true
 
         return HStack(spacing: DesignTokens.Spacing.sm) {
             VStack(alignment: .leading, spacing: 1) {
@@ -529,9 +780,6 @@ struct EQManagerPresetChooser: View {
             }
             if loadingID == entry.id {
                 ProgressView().controlSize(.mini)
-            }
-            if scope == .catalog && isCatalogEntry {
-                downloadControl(for: entry)
             }
             if isSelected, let onDeselect, isHovered {
                 Button("Show No Preset", systemImage: "xmark.circle.fill", action: onDeselect)
@@ -572,6 +820,11 @@ struct EQManagerPresetChooser: View {
         .contentShape(Rectangle())
         .onHover { hoveredID = $0 ? hoverID : (hoveredID == hoverID ? nil : hoveredID) }
         .onTapGesture { if !isBase { choose(entry) } }
+        .draggable(entry.id) {
+            Label(entry.name, systemImage: "slider.horizontal.3")
+                .font(.system(size: 12))
+                .padding(DesignTokens.Spacing.xs)
+        }
         .help(isBase ? "The preset shown: choose another one to compare it with" : "")
         .accessibilityAddTraits(isSelected ? AccessibilityTraits([.isButton, .isSelected]) : .isButton)
         .overlay {
@@ -579,7 +832,7 @@ struct EQManagerPresetChooser: View {
                 title: entry.name,
                 onExport: { export(entry) },
                 onDelete: isDeletable(entry) ? { deleteCandidate = entry } : nil,
-                folderMenu: folderMenu(for: entry)
+                folderMenu: isLocal ? folderMenu(for: entry) : nil
             )
         }
     }
@@ -588,30 +841,6 @@ struct EQManagerPresetChooser: View {
     private func rowBackground(isSelected: Bool, isHovered: Bool) -> some View {
         RoundedRectangle(cornerRadius: 6, style: .continuous)
             .fill(Color.accentColor.opacity(isHovered ? 0.18 : isSelected ? 0.10 : 0))
-    }
-
-    @ViewBuilder
-    private func downloadControl(for entry: AutoEQCatalogEntry) -> some View {
-        if profileManager.libraryCopy(of: entry) != nil {
-            Text("In My Library")
-                .font(.system(size: 10))
-                .foregroundStyle(DesignTokens.Colors.textTertiary)
-        } else if downloadingID == entry.id {
-            ProgressView().controlSize(.mini)
-        } else {
-            Button {
-                download(entry)
-            } label: {
-                Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.Colors.interactiveDefault)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Download to My Library, as a template")
-            .accessibilityLabel("Download \(entry.name) to My Library")
-        }
     }
 
     // MARK: - Create
@@ -723,26 +952,11 @@ struct EQManagerPresetChooser: View {
         }
     }
 
-    private func download(_ entry: AutoEQCatalogEntry) {
-        guard downloadingID == nil else { return }
-        errorMessage = nil
-        downloadingID = entry.id
-        // Already in the library: downloading it again changes nothing, and adds no dot
-        let isNew = profileManager.libraryCopy(of: entry) == nil
-        Task { @MainActor in
-            if let copy = await profileManager.downloadToLibrary(entry) {
-                if isNew { settings.markAutoEQProfileUnopened(id: copy.id) }
-            } else {
-                errorMessage = "Could not download \(entry.name)"
-            }
-            downloadingID = nil
-            libraryRevision += 1
-        }
-    }
-
+    /// A new preset goes in the folder listed, when it is one of the user's.
     private func create() {
         guard !trimmedName.isEmpty else { return }
         if let profile = profileManager.createPreset(name: trimmedName, kind: newKind, engine: newEngine) {
+            fileInSelectedFolder(profile.id)
             onChoose(profile)
         } else {
             errorMessage = "Could not save the preset"
@@ -751,7 +965,8 @@ struct EQManagerPresetChooser: View {
 
     /// Reads the file first: a filter list then asks for its base rate, a graphic curve (in Hz)
     /// is imported at once and shows up in the list, marked as not opened yet. Importing opens
-    /// nothing: the preset shown stays shown.
+    /// nothing: the preset shown stays shown. The import goes in the folder listed, when it is
+    /// one of the user's.
     private func importFile(_ url: URL) {
         errorMessage = nil
         let didAccess = url.startAccessingSecurityScopedResource()
@@ -763,11 +978,15 @@ struct EQManagerPresetChooser: View {
             return
         }
         if parsed.kind == .parametric, let onImportFilterList {
-            onImportFilterList(EQManagerImportRequest(url: url, name: name, bandCount: parsed.filters.count, preampDB: parsed.preampDB))
+            onImportFilterList(EQManagerImportRequest(
+                url: url, name: name, bandCount: parsed.filters.count, preampDB: parsed.preampDB,
+                folderID: selectedFolder.userFolderID
+            ))
             return
         }
         if let profile = profileManager.importProfile(from: url, name: name, baseRate: AutoEQBaseRate.lastImportRate) {
             settings.markAutoEQProfileUnopened(id: profile.id)
+            fileInSelectedFolder(profile.id)
             libraryRevision += 1
             runSearch()
         } else {
@@ -785,6 +1004,8 @@ struct EQManagerImportRequest: Identifiable {
     let name: String
     let bandCount: Int
     let preampDB: Float
+    /// The user's folder the import goes in
+    var folderID: String? = nil
 }
 
 /// Asks for the sample rate the filters of an imported filter list were designed for: the file
@@ -848,7 +1069,7 @@ struct EQManagerImportSheet: View {
 
 /// The right-click menu of a preset row, drawn by AppKit: SwiftUI's contextMenu does not show
 /// a red item. Headed with the preset's name, so a misclick shows which one it is about, then
-/// Export..., the folder items for the presets and templates of the library, then Delete... in
+/// Export..., Move to Folder for the presets and templates of the library, then Delete... in
 /// red for them.
 struct EQManagerPresetMenu: NSViewRepresentable {
     /// Moving a preset between folders
@@ -856,7 +1077,7 @@ struct EQManagerPresetMenu: NSViewRepresentable {
         /// ID and name of each folder, in the list's order
         let folders: [(id: String, name: String)]
         let currentFolderID: String?
-        /// Nil takes the preset out of its folder
+        /// Nil moves the preset to Default, out of its folder
         let onMove: (_ folderID: String?) -> Void
         /// Asks for a name, then puts the preset in the new folder
         let onNewFolder: () -> Void
@@ -907,6 +1128,13 @@ struct EQManagerPresetMenu: NSViewRepresentable {
                 let moveItem = NSMenuItem(title: "Move to Folder", action: nil, keyEquivalent: "")
                 let submenu = NSMenu()
                 submenu.autoenablesItems = false
+                // Default holds every preset not put in another folder
+                let defaultItem = NSMenuItem(title: "Default", action: #selector(removeFromFolderChosen), keyEquivalent: "")
+                defaultItem.target = self
+                defaultItem.state = folderMenu.currentFolderID == nil ? .on : .off
+                defaultItem.isEnabled = folderMenu.currentFolderID != nil
+                submenu.addItem(defaultItem)
+                if !folderMenu.folders.isEmpty { submenu.addItem(.separator()) }
                 for folder in folderMenu.folders {
                     let item = NSMenuItem(title: folder.name, action: #selector(folderChosen(_:)), keyEquivalent: "")
                     item.target = self
@@ -916,18 +1144,12 @@ struct EQManagerPresetMenu: NSViewRepresentable {
                     item.isEnabled = folder.id != folderMenu.currentFolderID
                     submenu.addItem(item)
                 }
-                if !folderMenu.folders.isEmpty { submenu.addItem(.separator()) }
+                submenu.addItem(.separator())
                 let newFolder = NSMenuItem(title: "New Folder...", action: #selector(newFolderChosen), keyEquivalent: "")
                 newFolder.target = self
                 submenu.addItem(newFolder)
                 moveItem.submenu = submenu
                 menu.addItem(moveItem)
-
-                if folderMenu.currentFolderID != nil {
-                    let remove = NSMenuItem(title: "Remove from Folder", action: #selector(removeFromFolderChosen), keyEquivalent: "")
-                    remove.target = self
-                    menu.addItem(remove)
-                }
             }
 
             if onDelete != nil {

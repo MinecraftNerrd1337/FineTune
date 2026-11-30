@@ -98,6 +98,18 @@ struct AutoEQPresetFolderTests {
         ])
     }
 
+    @Test("The folder listed is remembered by a key that reads back the same")
+    func sidebarKeys() {
+        typealias Folder = EQManagerPresetChooser.LibraryFolder
+        for folder in [Folder.favorites, .defaultFolder, .folder(id: "8C1F-AB")] {
+            #expect(Folder(key: folder.key) == folder)
+        }
+        // An unknown key lists Default
+        #expect(Folder(key: "") == .defaultFolder)
+        #expect(Folder.folder(id: "x").userFolderID == "x")
+        #expect(Folder.defaultFolder.userFolderID == nil)
+    }
+
     @Test("Settings saved before folders existed load with none")
     func olderSettings() throws {
         let decoded = try JSONDecoder().decode(SettingsManager.Settings.self, from: Data(#"{"version": 12}"#.utf8))

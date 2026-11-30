@@ -804,6 +804,9 @@ struct EQManagerRootView: View {
         }
         AutoEQBaseRate.lastImportRate = baseRate
         settings.markAutoEQProfileUnopened(id: profile.id)
+        if let folderID = request.folderID {
+            settings.moveAutoEQProfile(id: profile.id, toFolder: folderID)
+        }
         chooserAfterImport = true
     }
 
