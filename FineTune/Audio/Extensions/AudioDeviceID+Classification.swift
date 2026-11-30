@@ -52,6 +52,28 @@ nonisolated extension AudioDeviceID {
         return uids
     }
 
+    /// The UID of an aggregate's main sub-device (its clock, as chosen in Audio MIDI Setup),
+    /// or nil if this is not an aggregate or it has none.
+    func aggregateMainSubDeviceUID() -> String? {
+        guard isAggregateDevice() else { return nil }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioAggregateDevicePropertyMainSubDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(self, &address),
+              let uid = try? readString(kAudioAggregateDevicePropertyMainSubDevice),
+              !uid.isEmpty else { return nil }
+        return uid
+    }
+
+    /// `kAudioDevicePropertyClockDomain`: devices with the same nonzero domain share a clock.
+    /// nil when the device doesn't say.
+    func clockDomain() -> UInt32? {
+        let domain: UInt32? = try? read(kAudioDevicePropertyClockDomain, defaultValue: UInt32(0))
+        return domain == 0 ? nil : domain
+    }
+
     func isBluetoothDevice() -> Bool {
         let t = readTransportType()
         return t == .bluetooth || t == .bluetoothLE

@@ -458,13 +458,14 @@ final class ProcessTapController: ProcessTapControlling {
     }
 
     /// Builds aggregate device description for synchronized multi-device output.
-    /// First device is clock source (no drift compensation), others sync to it via drift compensation.
+    /// One device is the clock (`TapClock.clockDevice`); the others sync to it via drift
+    /// compensation, and so does the tap when it runs on another clock.
     private func buildAggregateDescription(
         outputUIDs: [String], tapUUID: UUID, name: String
     ) -> (description: [String: Any], plan: AggregatePlan) {
         precondition(!outputUIDs.isEmpty, "Must have at least one output device")
 
-        let plan = Self.planAggregate(
+        var plan = Self.planAggregate(
             outputUIDs: outputUIDs,
             expand: { uid in
                 // If this output is a user aggregate, return its hardware sub-devices so they can
@@ -480,24 +481,34 @@ final class ProcessTapController: ProcessTapControlling {
             logger.info("Flattened output \(outputUIDs, privacy: .public) → sub-devices \(plan.subDeviceUIDs, privacy: .public) (stacked=\(plan.isStacked))")
         }
 
-        // Build sub-device list - first device is clock source
+        // The clock: the device the app's audio really goes to when it is one of the outputs
+        let source = tapClockSource()
+        plan.clockDeviceUID = TapClock.clockDevice(
+            subDeviceUIDs: plan.subDeviceUIDs,
+            sourceUID: source?.uid,
+            preferredUIDs: outputUIDs.compactMap { audioDeviceID(for: $0)?.aggregateMainSubDeviceUID() },
+            isBluetooth: { audioDeviceID(for: $0)?.isBluetoothDevice() ?? false }
+        )
+
+        // Sub-devices in the order of their output buffers; every one but the clock syncs to it.
+        // Changing the clock leaves the order alone, like a clock source picked in Audio MIDI Setup.
         var subDevices: [[String: Any]] = []
-        for (index, deviceUID) in plan.subDeviceUIDs.enumerated() {
+        for deviceUID in plan.subDeviceUIDs {
             subDevices.append([
                 kAudioSubDeviceUIDKey: deviceUID,
-                // First device (index 0) is clock source - no drift compensation needed
-                // All other devices have drift compensation enabled to sync to clock
-                kAudioSubDeviceDriftCompensationKey: index > 0
+                kAudioSubDeviceDriftCompensationKey: deviceUID != plan.clockDeviceUID
             ])
         }
 
-        // Sub-tap drift comp must be OFF when the tap source and output share a clock domain:
-        // Bluetooth (tap and output both follow the BT clock — enabling it makes the HAL insert/
-        // delete a sample on the ~50ppm BT-vs-crystal offset every ~0.7s, the rhythmic call crackle)
-        // and virtual sources (burst delivery looks like drift). ON for wired/USB where the crystal
-        // domains genuinely differ. Defaults OFF on an unresolvable device (less wrong on unknown BT).
-        let isPrimaryBTOutput = audioDeviceID(for: plan.clockDeviceUID)?.isBluetoothDevice() ?? true
-        let tapDriftCompensation = !isTapSourceVirtual() && !isPrimaryBTOutput
+        // The tap is resampled only when it runs on another clock than the aggregate's
+        let clockID = audioDeviceID(for: plan.clockDeviceUID)
+        let tapDriftCompensation = TapClock.needsDriftCompensation(
+            source: source,
+            clockUID: plan.clockDeviceUID,
+            clockDomain: clockID?.clockDomain(),
+            clockIsBluetooth: clockID?.isBluetoothDevice() ?? true
+        )
+        logger.info("Aggregate clock \(plan.clockDeviceUID, privacy: .public), tap from \(source?.uid ?? "an unknown device", privacy: .public), tap drift compensation \(tapDriftCompensation)")
 
         let description: [String: Any] = [
             kAudioAggregateDeviceNameKey: name,
@@ -557,10 +568,14 @@ final class ProcessTapController: ProcessTapControlling {
         return autoEQProcessor?.currentProfile
     }
 
-    private func isTapSourceVirtual() -> Bool {
-        guard let uid = preferredTapSourceDeviceUID,
-              let deviceID = audioDeviceID(for: uid) else { return false }
-        return deviceID.isVirtualDevice()
+    /// The device whose clock the tap runs on: the device the app's audio really goes to. A
+    /// stream tap's device; else the output device Core Audio lists for the app's processes;
+    /// else the default output.
+    private func tapClockSource() -> TapClock.Source? {
+        let device = preferredTapSourceDeviceUID.flatMap { audioDeviceID(for: $0) }
+            ?? TapClock.outputDevice(ofProcesses: app.processObjectIDs)
+            ?? TapClock.defaultOutputDevice()
+        return device.flatMap { TapClock.source(of: $0) }
     }
 
     /// Rebuilds the aggregate when the output format changes. Recreation is the only reliable way to

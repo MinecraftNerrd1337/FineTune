@@ -95,8 +95,14 @@ final class DeviceMixer {
             }
         }
 
-        // One device, its clock; sub-tap drift compensation as ProcessTapController sets it
-        let isBluetooth = deviceID.isBluetoothDevice()
+        // One device, its clock. The apps of a mixer play on the default output: their taps are
+        // resampled only when that is on another clock than this device (see TapClock).
+        let tapDriftCompensation = TapClock.needsDriftCompensation(
+            source: TapClock.defaultOutputDevice().flatMap { TapClock.source(of: $0) },
+            clockUID: deviceUID,
+            clockDomain: deviceID.clockDomain(),
+            clockIsBluetooth: deviceID.isBluetoothDevice()
+        )
         let description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "FineTune-Mix",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
@@ -109,7 +115,7 @@ final class DeviceMixer {
                 [kAudioSubDeviceUIDKey: deviceUID, kAudioSubDeviceDriftCompensationKey: false]
             ],
             kAudioAggregateDeviceTapListKey: taps.map { tap in
-                [kAudioSubTapUIDKey: tap.uuid.uuidString, kAudioSubTapDriftCompensationKey: !isBluetooth] as [String: Any]
+                [kAudioSubTapUIDKey: tap.uuid.uuidString, kAudioSubTapDriftCompensationKey: tapDriftCompensation] as [String: Any]
             },
         ]
         var id: AudioObjectID = .unknown
