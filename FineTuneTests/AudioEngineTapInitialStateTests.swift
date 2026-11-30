@@ -108,6 +108,14 @@ final class RecordingProcessTapController: ProcessTapControlling {
     func cancelOutputFormatChangePreparation() {}
 
     func refreshTapSource(_ preferredDeviceUID: String?) async throws {}
+
+    /// Left/right swap of each output device, kept apart from `events`. A missing key means
+    /// "never set".
+    private(set) var stereoSwappedByDevice: [String: Bool] = [:]
+
+    func setStereoSwapped(_ swapped: Bool, for deviceUID: String) {
+        stereoSwappedByDevice[deviceUID] = swapped
+    }
 }
 
 // MARK: - Process monitor stub

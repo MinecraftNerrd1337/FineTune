@@ -202,6 +202,9 @@ final class SettingsManager {
         // Output devices FineTune keeps streaming silence to, so they never stop or power down
         var keepAliveDeviceUIDs: Set<String> = []
 
+        // Output devices whose left and right channels FineTune swaps
+        var stereoSwappedDeviceUIDs: Set<String> = []
+
         // Device priority (ordered device UIDs, highest priority first)
         var outputDevicePriority: [String] = []
         var inputDevicePriority: [String] = []
@@ -269,6 +272,7 @@ final class SettingsManager {
             deviceVolumeTierOverride = try c.decodeIfPresent([String: VolumeControlTier].self, forKey: .deviceVolumeTierOverride) ?? [:]
             deviceIconOverrides = try c.decodeIfPresent([String: String].self, forKey: .deviceIconOverrides) ?? [:]
             keepAliveDeviceUIDs = try c.decodeIfPresent(Set<String>.self, forKey: .keepAliveDeviceUIDs) ?? []
+            stereoSwappedDeviceUIDs = try c.decodeIfPresent(Set<String>.self, forKey: .stereoSwappedDeviceUIDs) ?? []
             outputDevicePriority = try c.decodeIfPresent([String].self, forKey: .outputDevicePriority) ?? []
             inputDevicePriority = try c.decodeIfPresent([String].self, forKey: .inputDevicePriority) ?? []
             hiddenOutputDeviceUIDs = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenOutputDeviceUIDs) ?? []
@@ -623,6 +627,27 @@ final class SettingsManager {
             settings.keepAliveDeviceUIDs.insert(deviceUID)
         } else {
             settings.keepAliveDeviceUIDs.remove(deviceUID)
+        }
+        scheduleSave()
+    }
+
+    // MARK: - Per-Device Left/Right Swap
+
+    /// Output devices whose left and right channels FineTune swaps.
+    var stereoSwappedDeviceUIDs: Set<String> {
+        settings.stereoSwappedDeviceUIDs
+    }
+
+    func isStereoSwapped(for deviceUID: String) -> Bool {
+        settings.stereoSwappedDeviceUIDs.contains(deviceUID)
+    }
+
+    func setStereoSwapped(_ swapped: Bool, for deviceUID: String) {
+        guard swapped != isStereoSwapped(for: deviceUID) else { return }
+        if swapped {
+            settings.stereoSwappedDeviceUIDs.insert(deviceUID)
+        } else {
+            settings.stereoSwappedDeviceUIDs.remove(deviceUID)
         }
         scheduleSave()
     }
@@ -1086,6 +1111,7 @@ final class SettingsManager {
         settings.deviceVolumeTierOverride.removeAll()
         settings.deviceIconOverrides.removeAll()
         settings.keepAliveDeviceUIDs.removeAll()
+        settings.stereoSwappedDeviceUIDs.removeAll()
         settings.outputDevicePriority.removeAll()
         settings.inputDevicePriority.removeAll()
         settings.hiddenOutputDeviceUIDs.removeAll()

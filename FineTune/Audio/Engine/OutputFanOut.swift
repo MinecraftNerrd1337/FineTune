@@ -43,10 +43,13 @@ final class OutputFanOut: @unchecked Sendable {
         nonisolated(unsafe) var currentVolume: Float
         let preferredLeft: Int
         let preferredRight: Int
+        /// The device's left and right swapped. Written by the main thread, read by the audio thread.
+        nonisolated(unsafe) var swapStereo: Bool
 
         init(
             deviceUID: String, sampleRate: Double, settings: Settings, autoEQProfile: AutoEQProfile?,
-            gain: Float, initialVolume: Float, preferredChannels: (left: Int, right: Int)
+            gain: Float, initialVolume: Float, preferredChannels: (left: Int, right: Int),
+            swapStereo: Bool = false
         ) {
             self.deviceUID = deviceUID
             eq = EQProcessor(sampleRate: sampleRate)
@@ -68,6 +71,7 @@ final class OutputFanOut: @unchecked Sendable {
             currentVolume = initialVolume * gain
             preferredLeft = preferredChannels.left
             preferredRight = preferredChannels.right
+            self.swapStereo = swapStereo
         }
     }
 
@@ -85,13 +89,15 @@ final class OutputFanOut: @unchecked Sendable {
     init?(
         deviceUIDs: [String], sampleRate: Double, settings: Settings,
         autoEQProfile: (String) -> AutoEQProfile?, gain: (String) -> Float, initialVolume: Float,
-        preferredChannels: (String) -> (left: Int, right: Int)
+        preferredChannels: (String) -> (left: Int, right: Int),
+        stereoSwapped: (String) -> Bool = { _ in false }
     ) {
         guard deviceUIDs.count > 1 else { return nil }
         self.sampleRate = sampleRate
         lanes = deviceUIDs.map { uid in
             Lane(deviceUID: uid, sampleRate: sampleRate, settings: settings, autoEQProfile: autoEQProfile(uid),
-                 gain: gain(uid), initialVolume: initialVolume, preferredChannels: preferredChannels(uid))
+                 gain: gain(uid), initialVolume: initialVolume, preferredChannels: preferredChannels(uid),
+                 swapStereo: stereoSwapped(uid))
         }
         laneList = AudioBufferList.allocate(maximumBuffers: 1)
     }
@@ -143,6 +149,10 @@ final class OutputFanOut: @unchecked Sendable {
         lane(for: deviceUID)?.gain = gain
     }
 
+    func setStereoSwapped(_ swapped: Bool, for deviceUID: String) {
+        lane(for: deviceUID)?.swapStereo = swapped
+    }
+
     // MARK: - Rendering (RT-safe)
 
     /// Renders every device's buffer from the tap's input, each through its own lane.
@@ -172,6 +182,7 @@ final class OutputFanOut: @unchecked Sendable {
                 rampCoefficient: rampCoefficient,
                 preferredStereoLeft: lane.preferredLeft,
                 preferredStereoRight: lane.preferredRight,
+                swapStereo: lane.swapStereo,
                 currentVol: &currentVolume,
                 eqProc: lane.eq,
                 autoEQProc: lane.autoEQ,

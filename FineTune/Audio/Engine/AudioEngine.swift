@@ -865,6 +865,7 @@ final class AudioEngine {
     /// Active taps are kept alive but reverted to defaults (unity volume, unmuted, flat EQ).
     func handleSettingsReset() {
         let wasPerDeviceMixing = settingsManager.appSettings.perDeviceMixingEnabled
+        let wereStereoSwapped = settingsManager.stereoSwappedDeviceUIDs
 
         // 1. Clear persisted state
         settingsManager.resetAllSettings()
@@ -889,6 +890,7 @@ final class AudioEngine {
 
         // 5. Push defaults to all active taps
         for tap in taps.values {
+            for uid in wereStereoSwapped { tap.setStereoSwapped(false, for: uid) }
             applyTapOutputState(to: tap, for: tap.app.id, deviceUIDs: tap.currentDeviceUIDs)
             tap.updateEQSettings(.flat)
             tap.updateAutoEQProfile(nil)
@@ -904,6 +906,23 @@ final class AudioEngine {
         }
 
         logger.info("Settings reset: engine state synchronized")
+    }
+
+    // MARK: - Left/Right Swap
+
+    /// Whether FineTune swaps an output device's left and right channels.
+    func isStereoSwapped(for deviceUID: String) -> Bool {
+        settingsManager.isStereoSwapped(for: deviceUID)
+    }
+
+    /// Swaps an output device's left and right channels in everything FineTune taps. Every tap
+    /// gets it, not only those on the device now: a tap keeps it for the devices it moves to.
+    /// Audio FineTune doesn't tap (system sounds, ignored apps, apps on a call) is not swapped.
+    func setStereoSwapped(_ swapped: Bool, for deviceUID: String) {
+        settingsManager.setStereoSwapped(swapped, for: deviceUID)
+        for tap in taps.values {
+            tap.setStereoSwapped(swapped, for: deviceUID)
+        }
     }
 
     // MARK: - Master Volume
@@ -1032,6 +1051,7 @@ final class AudioEngine {
     private func prepareOutputs(of tap: any ProcessTapControlling, for deviceUIDs: [String]) {
         for uid in deviceUIDs {
             tap.setOutputGain(outputGain(for: uid), for: uid)
+            tap.setStereoSwapped(settingsManager.isStereoSwapped(for: uid), for: uid)
             if let known = immediateAutoEQProfile(for: uid) {
                 tap.updateAutoEQProfile(known, for: uid)
             }
@@ -1055,6 +1075,7 @@ final class AudioEngine {
         tap.volume = effectiveVolume(for: pid, deviceUIDs: resolvedUIDs)
         for uid in resolvedUIDs {
             tap.setOutputGain(outputGain(for: uid), for: uid)
+            tap.setStereoSwapped(settingsManager.isStereoSwapped(for: uid), for: uid)
         }
         tap.isMuted = volumeState.getMute(for: pid)
 

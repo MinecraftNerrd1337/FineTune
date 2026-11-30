@@ -48,6 +48,7 @@ final class MixedTapController: ProcessTapControlling {
     private var initial = TapInitialState()
     private var autoEQProfilesByDevice: [String: AutoEQProfile?] = [:]
     private var outputGainsByDevice: [String: Float] = [:]
+    private var stereoSwappedDevices: Set<String> = []
 
     /// How long a device switch waits for the app's audio on the new device.
     static let arrivalTimeout: Duration = .milliseconds(400)
@@ -266,6 +267,19 @@ final class MixedTapController: ProcessTapControlling {
         if case .own(let tap) = path { tap.setOutputGain(gain, for: deviceUID) }
     }
 
+    func setStereoSwapped(_ swapped: Bool, for deviceUID: String) {
+        if swapped {
+            stereoSwappedDevices.insert(deviceUID)
+        } else {
+            stereoSwappedDevices.remove(deviceUID)
+        }
+        switch path {
+        case .mixed(let mixer, _) where mixer.deviceUID == deviceUID: mixer.setStereoSwapped(swapped)
+        case .own(let tap): tap.setStereoSwapped(swapped, for: deviceUID)
+        default: break
+        }
+    }
+
     func setAutoEQPreampEnabled(_ enabled: Bool) {
         initial.autoEQPreampEnabled = enabled
         switch path {
@@ -368,6 +382,7 @@ final class MixedTapController: ProcessTapControlling {
                         mixer.updateAutoEQProfile(profile)
                     }
                     mixer.setAutoEQPreampEnabled(initial.autoEQPreampEnabled)
+                    mixer.setStereoSwapped(stereoSwappedDevices.contains(deviceUIDs[0]))
                     return .mixed(mixer, slot)
                 }
                 logger.info("The mixer of \(deviceUIDs[0], privacy: .public) is full; \(self.app.name) gets its own aggregate")
@@ -388,6 +403,7 @@ final class MixedTapController: ProcessTapControlling {
         tap.currentDeviceVolume = _currentDeviceVolume
         tap.isDeviceMuted = _isDeviceMuted
         for (uid, gain) in outputGainsByDevice { tap.setOutputGain(gain, for: uid) }
+        for uid in stereoSwappedDevices { tap.setStereoSwapped(true, for: uid) }
         for (uid, profile) in autoEQProfilesByDevice { tap.updateAutoEQProfile(profile, for: uid) }
         try tap.activate(initial: initial)
         return .own(tap)

@@ -35,6 +35,8 @@ protocol ProcessTapControlling: AnyObject, Sendable {
     /// Master volume × software gain of one output device, applied to that device's buffer
     /// when the tap plays on several devices.
     func setOutputGain(_ gain: Float, for deviceUID: String)
+    /// Swaps the left and right channels of one output device, in what the tap plays there.
+    func setStereoSwapped(_ swapped: Bool, for deviceUID: String)
     func setAutoEQPreampEnabled(_ enabled: Bool)
     func updateLoudnessCompensation(volume: Float, enabled: Bool)
     func updateLoudnessEqualization(_ settings: LoudnessEqualizerSettings)
@@ -92,6 +94,8 @@ extension ProcessTapControlling {
     func updateAutoEQProfile(_ profile: AutoEQProfile?, for deviceUID: String) {}
 
     func setOutputGain(_ gain: Float, for deviceUID: String) {}
+
+    func setStereoSwapped(_ swapped: Bool, for deviceUID: String) {}
 
     func prepareForOutputFormatChange() {}
 

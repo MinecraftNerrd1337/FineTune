@@ -154,6 +154,7 @@ final class DeviceMixer {
                 forceSilence: state.forceSilence,
                 preferredLeft: state.preferredLeft,
                 preferredRight: state.preferredRight,
+                swapStereo: state.swapStereo,
                 rampCoefficient: state.rampCoefficient,
                 gateRampSamples: state.gateRampSamples,
                 fadeStep: state.fadeStep,
@@ -264,6 +265,13 @@ final class DeviceMixer {
     }
 
     var autoEQProfile: AutoEQProfile? { state.autoEQ?.currentProfile }
+
+    /// Swaps the device's left and right channels, for every app it mixes.
+    func setStereoSwapped(_ swapped: Bool) {
+        state.swapStereo = swapped
+    }
+
+    var isStereoSwapped: Bool { state.swapStereo }
 
     func setAutoEQPreampEnabled(_ enabled: Bool) {
         guard enabled != autoEQPreampEnabled else { return }
@@ -422,6 +430,7 @@ final class DeviceMixRenderState: @unchecked Sendable {
     nonisolated(unsafe) var forceSilence = false
     nonisolated(unsafe) var preferredLeft = 0
     nonisolated(unsafe) var preferredRight = 1
+    nonisolated(unsafe) var swapStereo = false
     nonisolated(unsafe) var rampCoefficient: Float = 0.0007
     nonisolated(unsafe) var gateRampSamples: Float = 1920
     nonisolated(unsafe) var fadeStep: Float = 1.0 / 2400

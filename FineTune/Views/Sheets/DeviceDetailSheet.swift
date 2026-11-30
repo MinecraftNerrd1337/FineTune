@@ -111,6 +111,9 @@ struct DeviceDetailSheet: View {
     let onKeepAliveChange: ((Bool) -> Void)?
     /// Without it, the sheet shows no volume plugin row
     let pluginMenu: PluginMenu?
+    /// Left/right swap (optional — without `onStereoSwapChange` the sheet shows no swap row)
+    let stereoSwapped: Bool
+    let onStereoSwapChange: ((Bool) -> Void)?
 
     @State private var viewModel: DeviceInspectorViewModel
     /// A plugin not written for the device, picked in the menu, waiting for the user to confirm it
@@ -128,7 +131,9 @@ struct DeviceDetailSheet: View {
         keepAliveEnabled: Bool = false,
         keepAliveStatus: DeviceKeepAliveService.Status? = nil,
         onKeepAliveChange: ((Bool) -> Void)? = nil,
-        pluginMenu: PluginMenu? = nil
+        pluginMenu: PluginMenu? = nil,
+        stereoSwapped: Bool = false,
+        onStereoSwapChange: ((Bool) -> Void)? = nil
     ) {
         self.device = device
         self.transportType = transportType
@@ -140,6 +145,8 @@ struct DeviceDetailSheet: View {
         self.keepAliveStatus = keepAliveStatus
         self.onKeepAliveChange = onKeepAliveChange
         self.pluginMenu = pluginMenu
+        self.stereoSwapped = stereoSwapped
+        self.onStereoSwapChange = onStereoSwapChange
         self._viewModel = State(
             initialValue: DeviceInspectorViewModel(
                 deviceID: device.id,
@@ -178,6 +185,9 @@ struct DeviceDetailSheet: View {
                 softwareOnlyRow
             }
             calloutText
+            if let onStereoSwapChange {
+                stereoSwapToggle(onChange: onStereoSwapChange)
+            }
 
             if let pluginMenu {
                 separator
@@ -310,6 +320,33 @@ struct DeviceDetailSheet: View {
                 onOverrideChange(newValue ? .some(.software) : nil)
             }
         )
+    }
+
+    // MARK: - Left/Right Swap
+
+    private func stereoSwapToggle(onChange: @escaping (Bool) -> Void) -> some View {
+        HStack(spacing: DesignTokens.Spacing.xs) {
+            Image(systemName: "arrow.left.arrow.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(DesignTokens.Colors.textSecondary)
+
+            Text("Swap left and right")
+                .font(DesignTokens.Typography.pickerText)
+                .foregroundStyle(DesignTokens.Colors.textPrimary)
+
+            Spacer(minLength: DesignTokens.Spacing.sm)
+
+            Toggle("", isOn: Self.stereoSwapBinding(isOn: stereoSwapped, onChange: onChange))
+                .toggleStyle(.switch)
+                .scaleEffect(0.8)
+                .labelsHidden()
+                .accessibilityLabel("Swap left and right channels")
+        }
+        .help("Plays the left channel on the right and the right channel on the left, for every app FineTune controls on this device.")
+    }
+
+    static func stereoSwapBinding(isOn: Bool, onChange: @escaping (Bool) -> Void) -> Binding<Bool> {
+        Binding(get: { isOn }, set: { onChange($0) })
     }
 
     // MARK: - Callout

@@ -677,7 +677,11 @@ struct MenuBarPanelView: View {
                         onKeepAliveChange: { enabled in
                             audioEngine.deviceKeepAlive.setEnabled(enabled, for: device.uid)
                         },
-                        pluginMenu: volumePluginMenu(for: device)
+                        pluginMenu: volumePluginMenu(for: device),
+                        stereoSwapped: audioEngine.isStereoSwapped(for: device.uid),
+                        onStereoSwapChange: { swapped in
+                            audioEngine.setStereoSwapped(swapped, for: device.uid)
+                        }
                     )
                 }
             }

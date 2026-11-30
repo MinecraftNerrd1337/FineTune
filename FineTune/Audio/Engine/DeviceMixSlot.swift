@@ -308,6 +308,7 @@ enum DeviceMixRenderer {
         forceSilence: Bool,
         preferredLeft: Int,
         preferredRight: Int,
+        swapStereo: Bool = false,
         rampCoefficient: Float,
         gateRampSamples: Float,
         fadeStep: Float,
@@ -341,6 +342,12 @@ enum DeviceMixRenderer {
             }
         }
         guard mixed > 0, !forceSilence else { return 0 }
+
+        // The device's left and right swapped before its correction, so that each of its
+        // drivers keeps its own
+        if swapStereo {
+            StereoChannelSwap.apply(mix, frames: frames, channels: 2, left: 0, right: 1)
+        }
 
         // The device's correction, once for every app
         let corrected = autoEQ?.isEnabled ?? false

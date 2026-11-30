@@ -70,6 +70,9 @@ final class ProcessTapController: ProcessTapControlling {
     private nonisolated(unsafe) var _primaryPreferredStereoRightChannel: Int = 1
     private nonisolated(unsafe) var _secondaryPreferredStereoLeftChannel: Int = 0
     private nonisolated(unsafe) var _secondaryPreferredStereoRightChannel: Int = 1
+    /// Left and right swapped on the device each callback renders (`setStereoSwapped`)
+    private nonisolated(unsafe) var _primarySwapStereo = false
+    private nonisolated(unsafe) var _secondarySwapStereo = false
     /// Monotonic host tick of the last audio callback execution.
     private nonisolated(unsafe) var _lastRenderHostTime: UInt64 = 0
     /// Monotonic host tick of successful activation.
@@ -147,6 +150,11 @@ final class ProcessTapController: ProcessTapControlling {
     private var autoEQProfilesByDevice: [String: AutoEQProfile?] = [:]
     /// Master volume × software gain of each output device, as last given by the engine.
     private var outputGainsByDevice: [String: Float] = [:]
+    /// Output devices whose left and right are swapped, as last given by the engine.
+    private var stereoSwappedDevices: Set<String> = []
+    /// The device whose stereo pair each callback writes (the first of its aggregate).
+    private var primaryStereoDeviceUID: String?
+    private var secondaryStereoDeviceUID: String?
     private var autoEQPreampEnabled = false
 
     // Target device UIDs for synchronized multi-output (first is clock source)
@@ -309,6 +317,25 @@ final class ProcessTapController: ProcessTapControlling {
         outputGainsByDevice[deviceUID] = gain
         primaryFanOut?.setGain(gain, for: deviceUID)
         secondaryFanOut?.setGain(gain, for: deviceUID)
+    }
+
+    /// Swaps the left and right channels of one output device, on whatever this tap plays
+    /// there now and on the chains it builds for that device later.
+    func setStereoSwapped(_ swapped: Bool, for deviceUID: String) {
+        if swapped {
+            stereoSwappedDevices.insert(deviceUID)
+        } else {
+            stereoSwappedDevices.remove(deviceUID)
+        }
+        if primaryStereoDeviceUID == deviceUID { _primarySwapStereo = swapped }
+        if secondaryStereoDeviceUID == deviceUID { _secondarySwapStereo = swapped }
+        primaryFanOut?.setStereoSwapped(swapped, for: deviceUID)
+        secondaryFanOut?.setStereoSwapped(swapped, for: deviceUID)
+    }
+
+    private func isStereoSwapped(_ deviceUID: String?) -> Bool {
+        guard let deviceUID else { return false }
+        return stereoSwappedDevices.contains(deviceUID)
     }
 
     func setAutoEQPreampEnabled(_ enabled: Bool) {
@@ -515,7 +542,8 @@ final class ProcessTapController: ProcessTapControlling {
             },
             gain: { uid in self.outputGainsByDevice[uid] ?? 1.0 },
             initialVolume: _volume,
-            preferredChannels: { uid in self.preferredStereoChannels(for: uid) }
+            preferredChannels: { uid in self.preferredStereoChannels(for: uid) },
+            stereoSwapped: { uid in self.stereoSwappedDevices.contains(uid) }
         )
         if let fanOut {
             logger.info("Fanned out to \(fanOut.lanes.count) devices, each with its own AutoEQ and master volume")
@@ -766,6 +794,8 @@ final class ProcessTapController: ProcessTapControlling {
         let preferred = preferredStereoChannels(for: targetDeviceUIDs.first)
         _primaryPreferredStereoLeftChannel = preferred.left
         _primaryPreferredStereoRightChannel = preferred.right
+        primaryStereoDeviceUID = targetDeviceUIDs.first
+        _primarySwapStereo = isStereoSwapped(targetDeviceUIDs.first)
 
         primaryResources.tapID = tapID
         logger.debug("Created process tap #\(tapID)")
@@ -1161,6 +1191,8 @@ final class ProcessTapController: ProcessTapControlling {
         let preferred = preferredStereoChannels(for: outputUIDs.first)
         _secondaryPreferredStereoLeftChannel = preferred.left
         _secondaryPreferredStereoRightChannel = preferred.right
+        secondaryStereoDeviceUID = outputUIDs.first
+        _secondarySwapStereo = isStereoSwapped(outputUIDs.first)
 
         secondaryResources.tapID = tapID
         logger.debug("[CROSSFADE] Created secondary tap #\(tapID)")
@@ -1319,6 +1351,8 @@ final class ProcessTapController: ProcessTapControlling {
         _secondaryCurrentVolume = 0
         _primaryPreferredStereoLeftChannel = _secondaryPreferredStereoLeftChannel
         _primaryPreferredStereoRightChannel = _secondaryPreferredStereoRightChannel
+        primaryStereoDeviceUID = secondaryStereoDeviceUID
+        _primarySwapStereo = _secondarySwapStereo
 
         // Reassign callback role AFTER all state is swapped.
         // The barrier ensures the HAL I/O thread sees the updated EQ processors,
@@ -1393,6 +1427,8 @@ final class ProcessTapController: ProcessTapControlling {
         let preferred = preferredStereoChannels(for: outputUIDs.first)
         _primaryPreferredStereoLeftChannel = preferred.left
         _primaryPreferredStereoRightChannel = preferred.right
+        primaryStereoDeviceUID = outputUIDs.first
+        _primarySwapStereo = isStereoSwapped(outputUIDs.first)
 
         newResources.tapID = tapID
 
@@ -1540,6 +1576,7 @@ final class ProcessTapController: ProcessTapControlling {
         rampCoefficient: Float,
         preferredStereoLeft: Int,
         preferredStereoRight: Int,
+        swapStereo: Bool = false,
         currentVol: inout Float,
         eqProc: EQProcessor?,
         autoEQProc: AutoEQProcessor?,
@@ -1661,6 +1698,14 @@ final class ProcessTapController: ProcessTapControlling {
                 if writtenSamples < outputSampleCount {
                     memset(outputSamples.advanced(by: writtenSamples), 0, (outputSampleCount - writtenSamples) * MemoryLayout<Float>.size)
                 }
+            }
+
+            // The device's left and right swapped before its correction, so that each of its
+            // drivers keeps its own
+            if swapStereo {
+                StereoChannelSwap.apply(
+                    outputSamples, frames: frameCount, channels: outputChannels, left: safeLeft, right: safeRight
+                )
             }
 
             if let eq = eq, eq.isEnabled, eqCanProcessStereoInterleaved {
@@ -1824,6 +1869,7 @@ final class ProcessTapController: ProcessTapControlling {
         let rampCoeff: Float
         let stereoLeft: Int
         let stereoRight: Int
+        let swapStereo: Bool
         let eqProc: EQProcessor?
         let autoEQProc: AutoEQProcessor?
         let loudnessEqualizerProc: LoudnessEqualizer?
@@ -1838,6 +1884,7 @@ final class ProcessTapController: ProcessTapControlling {
             rampCoeff = rampCoefficient
             stereoLeft = _primaryPreferredStereoLeftChannel
             stereoRight = _primaryPreferredStereoRightChannel
+            swapStereo = _primarySwapStereo
             eqProc = eqProcessor
             autoEQProc = autoEQProcessor
             loudnessEqualizerProc = loudnessEqualizerProcessor
@@ -1850,6 +1897,7 @@ final class ProcessTapController: ProcessTapControlling {
             rampCoeff = secondaryRampCoefficient
             stereoLeft = _secondaryPreferredStereoLeftChannel
             stereoRight = _secondaryPreferredStereoRightChannel
+            swapStereo = _secondarySwapStereo
             eqProc = secondaryEQProcessor
             autoEQProc = secondaryAutoEQProcessor
             loudnessEqualizerProc = secondaryLoudnessEqualizerProcessor
@@ -1883,6 +1931,7 @@ final class ProcessTapController: ProcessTapControlling {
             rampCoefficient: rampCoeff,
             preferredStereoLeft: stereoLeft,
             preferredStereoRight: stereoRight,
+            swapStereo: swapStereo,
             currentVol: &currentVol,
             eqProc: eqProc,
             autoEQProc: autoEQProc,
