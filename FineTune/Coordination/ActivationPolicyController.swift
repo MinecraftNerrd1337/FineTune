@@ -53,6 +53,22 @@ final class ActivationPolicyController: NSObject {
         app.windows.filter(isAppWindow).forEach { $0.close() }
     }
 
+    /// Settings or the EQ Manager is open: FineTune has a Dock icon.
+    var hasAppWindows: Bool {
+        guard let app = NSApp else { return false }
+        return hasAppWindow(in: app)
+    }
+
+    /// Whether a request to quit closes FineTune's windows instead, as ⌘Q does: a quit Apple
+    /// event (the Dock's Quit) while a window is open. A quit event that carries a reason
+    /// (logout, restart, shutdown) still quits, and so does a direct `terminate` (the panel's
+    /// Quit button, an update's relaunch), which comes with no event.
+    static func closesWindowsInsteadOfQuitting(
+        isQuitEvent: Bool, hasQuitReason: Bool, hasAppWindows: Bool
+    ) -> Bool {
+        isQuitEvent && !hasQuitReason && hasAppWindows
+    }
+
     private func hasAppWindow(in app: NSApplication) -> Bool {
         app.windows.contains(where: isAppWindow)
     }

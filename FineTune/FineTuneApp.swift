@@ -34,6 +34,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
+
+    /// The Dock's Quit does what ⌘Q does while a window is open: it closes Settings and the EQ
+    /// Manager, and FineTune stays in the menu bar. See
+    /// `ActivationPolicyController.closesWindowsInsteadOfQuitting`.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let isQuitEvent = event.map {
+            $0.eventClass == AEEventClass(kCoreEventClass) && $0.eventID == AEEventID(kAEQuitApplication)
+        } ?? false
+        let hasQuitReason = event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
+        let policy = ActivationPolicyController.shared
+        guard ActivationPolicyController.closesWindowsInsteadOfQuitting(
+            isQuitEvent: isQuitEvent, hasQuitReason: hasQuitReason, hasAppWindows: policy.hasAppWindows
+        ) else { return .terminateNow }
+        logger.info("Quit from the Dock: closing FineTune's windows instead")
+        policy.closeAppWindows()
+        return .terminateCancel
+    }
 }
 
 @main
