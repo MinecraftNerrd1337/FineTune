@@ -217,6 +217,7 @@ final class SettingsManager {
         var deviceAutoEQ: [String: AutoEQSelection] = [:]  // deviceUID → selection
         var favoriteAutoEQProfiles: Set<String> = []  // profile IDs
         var unopenedAutoEQProfiles: Set<String> = []  // imported presets not shown yet in the EQ Manager
+        var autoEQPresetFolders: [AutoEQPresetFolder] = []  // folders sorting the EQ Manager's library
         var autoEQPreampEnabled: Bool = true  // Use profile preamp vs bypass (rely on limiter)
         var autoEQUserProfiles: [String: AutoEQProfile] = [:]  // profile ID → preset created or edited in the EQ Manager
         var eqManagerWindowFrame: String? = nil  // NSWindow frame descriptor of the EQ Manager window
@@ -281,6 +282,7 @@ final class SettingsManager {
             deviceAutoEQ = try c.decodeIfPresent([String: AutoEQSelection].self, forKey: .deviceAutoEQ) ?? [:]
             favoriteAutoEQProfiles = try c.decodeIfPresent(Set<String>.self, forKey: .favoriteAutoEQProfiles) ?? []
             unopenedAutoEQProfiles = try c.decodeIfPresent(Set<String>.self, forKey: .unopenedAutoEQProfiles) ?? []
+            autoEQPresetFolders = try c.decodeIfPresent([AutoEQPresetFolder].self, forKey: .autoEQPresetFolders) ?? []
             autoEQPreampEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoEQPreampEnabled) ?? true
             autoEQUserProfiles = try c.decodeIfPresent([String: AutoEQProfile].self, forKey: .autoEQUserProfiles) ?? [:]
             eqManagerWindowFrame = try c.decodeIfPresent(String.self, forKey: .eqManagerWindowFrame)
@@ -944,15 +946,63 @@ final class SettingsManager {
         scheduleSave()
     }
 
+    // MARK: - AutoEQ Preset Folders
+
+    /// The folders of the EQ Manager's library, sorted by name.
+    var autoEQPresetFolders: [AutoEQPresetFolder] {
+        AutoEQPresetFolders.sorted(settings.autoEQPresetFolders)
+    }
+
+    /// Creates an empty folder and returns its ID.
+    @discardableResult
+    func createAutoEQPresetFolder(name: String) -> String {
+        let folder = AutoEQPresetFolder(name: AutoEQPresetFolders.cleanName(name))
+        settings.autoEQPresetFolders.append(folder)
+        scheduleSave()
+        return folder.id
+    }
+
+    func renameAutoEQPresetFolder(id: String, to name: String) {
+        guard let index = settings.autoEQPresetFolders.firstIndex(where: { $0.id == id }) else { return }
+        settings.autoEQPresetFolders[index].name = AutoEQPresetFolders.cleanName(name)
+        scheduleSave()
+    }
+
+    /// Deletes the folder only: its presets are kept, out of any folder.
+    func deleteAutoEQPresetFolder(id: String) {
+        let count = settings.autoEQPresetFolders.count
+        settings.autoEQPresetFolders.removeAll { $0.id == id }
+        if settings.autoEQPresetFolders.count != count { scheduleSave() }
+    }
+
+    func setAutoEQPresetFolderExpanded(id: String, _ isExpanded: Bool) {
+        guard let index = settings.autoEQPresetFolders.firstIndex(where: { $0.id == id }),
+              settings.autoEQPresetFolders[index].isExpanded != isExpanded else { return }
+        settings.autoEQPresetFolders[index].isExpanded = isExpanded
+        scheduleSave()
+    }
+
+    /// Puts a preset in a folder, out of the one it was in; nil takes it out of its folder.
+    func moveAutoEQProfile(id: String, toFolder folderID: String?) {
+        if AutoEQPresetFolders.move(id, to: folderID, in: &settings.autoEQPresetFolders) {
+            scheduleSave()
+        }
+    }
+
+    func autoEQPresetFolderID(containing profileID: String) -> String? {
+        AutoEQPresetFolders.folderID(containing: profileID, in: settings.autoEQPresetFolders)
+    }
+
     /// Devices whose AutoEQ selection is this profile.
     func deviceUIDs(usingAutoEQProfile profileID: String) -> [String] {
         settings.deviceAutoEQ.filter { $0.value.profileID == profileID }.keys.sorted()
     }
 
     /// Point the device selections and the favorite of a profile to another one (when a
-    /// preset takes over from the template it was made from). On/off states are kept.
+    /// preset takes over from the template it was made from). On/off states are kept. The new
+    /// preset joins the folder of the old one, which stays in it.
     func remapAutoEQProfile(from oldID: String, to newID: String) {
-        var changed = false
+        var changed = AutoEQPresetFolders.placeBeside(newID, of: oldID, in: &settings.autoEQPresetFolders)
         for (uid, selection) in settings.deviceAutoEQ where selection.profileID == oldID {
             settings.deviceAutoEQ[uid] = AutoEQSelection(profileID: newID, isEnabled: selection.isEnabled)
             changed = true

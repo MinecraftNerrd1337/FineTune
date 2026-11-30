@@ -732,6 +732,7 @@ struct EQManagerRootView: View {
         profileManager.history.clear(profileID: id)
         profileManager.deleteImportedProfile(id: id)
         settings.markAutoEQProfileOpened(id: id)
+        settings.moveAutoEQProfile(id: id, toFolder: nil)
         if editor?.original.id == id { editor = nil }
         if comparison.comparedEditor?.original.id == id { comparison.stopComparing() }
     }

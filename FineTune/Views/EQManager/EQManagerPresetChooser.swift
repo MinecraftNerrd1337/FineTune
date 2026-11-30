@@ -6,7 +6,8 @@ import UniformTypeIdentifiers
 /// Sheet of the EQ Manager window: pick the preset to view, create an empty one,
 /// or import a ParametricEQ.txt or GraphicEQ.txt file (AutoEQ, Wavelet, Equalizer APO).
 /// The library lists the user's presets, then the templates (imported files and downloaded
-/// catalog profiles), whose changes are saved as new presets.
+/// catalog profiles), whose changes are saved as new presets. Folders, listed first, sort
+/// presets and templates; a preset's right-click menu moves it in or out of one.
 @MainActor
 struct EQManagerPresetChooser: View {
     @Bindable var settings: SettingsManager
@@ -32,6 +33,13 @@ struct EQManagerPresetChooser: View {
 
     private enum Mode { case choose, create }
 
+    /// What the folder name is asked for: a new folder, with the preset to put in it if any,
+    /// or a folder to rename.
+    private enum FolderPrompt: Equatable {
+        case create(movingProfileID: String?)
+        case rename(folderID: String)
+    }
+
     @State private var mode: Mode = .choose
     /// Searches the user's library by default; the AutoEQ catalog is opt-in.
     @State private var scope: AutoEQSearchScope = .library
@@ -48,6 +56,10 @@ struct EQManagerPresetChooser: View {
     @State private var loadingID: String?
     @State private var errorMessage: String?
     @State private var isImporterPresented = false
+
+    /// The name asked for a new folder or a renamed one
+    @State private var folderPrompt: FolderPrompt?
+    @State private var folderName = ""
 
     @State private var newName = ""
     @State private var newKind: AutoEQPresetKind = .parametric
@@ -111,6 +123,8 @@ struct EQManagerPresetChooser: View {
                     }
                     Button("Import File...") { isImporterPresented = true }
                         .help("A ParametricEQ.txt or GraphicEQ.txt file from AutoEQ, Wavelet or Equalizer APO")
+                    Button("New Folder...") { askFolderName(.create(movingProfileID: nil)) }
+                        .help("A folder to sort presets, for example the ones of one pair of headphones")
                 }
                 Spacer()
                 Button("Cancel", action: onCancel)
@@ -140,6 +154,112 @@ struct EQManagerPresetChooser: View {
         } message: { entry in
             Text(deleteMessage(entry))
         }
+        .alert(
+            folderPromptTitle,
+            isPresented: Binding(get: { folderPrompt != nil }, set: { if !$0 { folderPrompt = nil } })
+        ) {
+            TextField("Name", text: $folderName)
+            Button(folderPromptAction) { commitFolderName() }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    // MARK: - Folders
+
+    private var folderPromptTitle: String {
+        if case .rename = folderPrompt { return "Rename Folder" }
+        return "New Folder"
+    }
+
+    private var folderPromptAction: String {
+        if case .rename = folderPrompt { return "Rename" }
+        return "Create"
+    }
+
+    private func askFolderName(_ prompt: FolderPrompt) {
+        if case .rename(let id) = prompt {
+            folderName = settings.autoEQPresetFolders.first { $0.id == id }?.name ?? ""
+        } else {
+            folderName = ""
+        }
+        folderPrompt = prompt
+    }
+
+    private func commitFolderName() {
+        switch folderPrompt {
+        case .create(let movingProfileID):
+            let id = settings.createAutoEQPresetFolder(name: folderName)
+            if let movingProfileID {
+                settings.moveAutoEQProfile(id: movingProfileID, toFolder: id)
+            }
+        case .rename(let id):
+            settings.renameAutoEQPresetFolder(id: id, to: folderName)
+        case nil:
+            break
+        }
+        folderPrompt = nil
+    }
+
+    /// The library profiles of a folder, sorted by name; a deleted one is left out.
+    private func entries(of folder: AutoEQPresetFolder) -> [AutoEQCatalogEntry] {
+        folder.profileIDs
+            .compactMap { profileManager.profile(for: $0) }
+            .filter { $0.source.isLocal }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            .map { libraryEntry($0) }
+    }
+
+    /// A folder, opened or closed with a click; its right-click menu renames or deletes it.
+    private func folderRow(_ folder: AutoEQPresetFolder, count: Int) -> some View {
+        let hoverID = "folder/\(folder.id)"
+        let isHovered = hoveredID == hoverID
+        return HStack(spacing: DesignTokens.Spacing.sm) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(DesignTokens.Colors.textTertiary)
+                .rotationEffect(.degrees(folder.isExpanded ? 90 : 0))
+                .frame(width: 10)
+            Image(systemName: folder.isExpanded ? "folder" : "folder.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.accentColor)
+            Text(folder.name)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(DesignTokens.Colors.textPrimary)
+                .lineLimit(1)
+            Spacer()
+            Text("\(count)")
+                .font(.system(size: 10))
+                .foregroundStyle(DesignTokens.Colors.textTertiary)
+        }
+        .padding(.horizontal, DesignTokens.Spacing.sm)
+        .frame(height: 30)
+        .background(rowBackground(isSelected: false, isHovered: isHovered))
+        .contentShape(Rectangle())
+        .onHover { hoveredID = $0 ? hoverID : (hoveredID == hoverID ? nil : hoveredID) }
+        .onTapGesture {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                settings.setAutoEQPresetFolderExpanded(id: folder.id, !folder.isExpanded)
+            }
+        }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("\(folder.name), folder, \(count == 1 ? "1 preset" : "\(count) presets")")
+        .accessibilityValue(folder.isExpanded ? "Open" : "Closed")
+        .contextMenu {
+            Button("Rename...") { askFolderName(.rename(folderID: folder.id)) }
+            Button("Delete Folder") { settings.deleteAutoEQPresetFolder(id: folder.id) }
+                .help("Its presets are kept, out of any folder")
+        }
+    }
+
+    /// For a preset's right-click menu: the folders it can be moved to, and the one it is in.
+    private func folderMenu(for entry: AutoEQCatalogEntry) -> EQManagerPresetMenu.FolderMenu? {
+        guard allowsCreation, profileManager.profile(for: entry.id)?.source.isLocal == true else { return nil }
+        return EQManagerPresetMenu.FolderMenu(
+            folders: settings.autoEQPresetFolders.map { (id: $0.id, name: $0.name) },
+            currentFolderID: settings.autoEQPresetFolderID(containing: entry.id),
+            onMove: { folderID in settings.moveAutoEQProfile(id: entry.id, toFolder: folderID) },
+            onNewFolder: { askFolderName(.create(movingProfileID: entry.id)) }
+        )
     }
 
     // MARK: - Delete
@@ -240,8 +360,14 @@ struct EQManagerPresetChooser: View {
                     let favorites = settings.favoriteAutoEQProfileIDs
                         .compactMap { profileManager.entry(for: $0) }
                         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-                    let presets = profileManager.localPresets.map { libraryEntry($0) }
-                    let templates = profileManager.localTemplates.map { libraryEntry($0) }
+                    let folders = settings.autoEQPresetFolders
+                    let filedIDs = Set(folders.flatMap(\.profileIDs))
+                    let presets = profileManager.localPresets
+                        .filter { !filedIDs.contains($0.id) }
+                        .map { libraryEntry($0) }
+                    let templates = profileManager.localTemplates
+                        .filter { !filedIDs.contains($0.id) }
+                        .map { libraryEntry($0) }
                     let shown = shownEntry
                     let base = basePresetID.flatMap { libraryOrCatalogEntry($0) }
                     let hasShortcuts = shown != nil || base != nil
@@ -260,15 +386,26 @@ struct EQManagerPresetChooser: View {
                         sectionTitle("Favorites", isFirst: !hasShortcuts)
                         ForEach(favorites.map { SectionEntry(section: "favorites", entry: $0) }) { row($0.entry) }
                     }
-                    if !presets.isEmpty {
+                    // Folders first, in My Presets: they can hold templates too
+                    if !presets.isEmpty || !folders.isEmpty {
                         sectionTitle("My Presets", isFirst: !hasShortcuts && favorites.isEmpty)
+                        ForEach(folders) { folder in
+                            let folderEntries = entries(of: folder)
+                            folderRow(folder, count: folderEntries.count)
+                            if folder.isExpanded {
+                                ForEach(folderEntries.map { SectionEntry(section: "folder-\(folder.id)", entry: $0) }) {
+                                    row($0.entry)
+                                        .padding(.leading, DesignTokens.Spacing.lg)
+                                }
+                            }
+                        }
                         ForEach(presets.map { SectionEntry(section: "presets", entry: $0) }) { row($0.entry) }
                     }
                     if !templates.isEmpty {
-                        sectionTitle("Templates", isFirst: !hasShortcuts && favorites.isEmpty && presets.isEmpty)
+                        sectionTitle("Templates", isFirst: !hasShortcuts && favorites.isEmpty && presets.isEmpty && folders.isEmpty)
                         ForEach(templates.map { SectionEntry(section: "templates", entry: $0) }) { row($0.entry) }
                     }
-                    if favorites.isEmpty && presets.isEmpty && templates.isEmpty {
+                    if favorites.isEmpty && presets.isEmpty && templates.isEmpty && folders.isEmpty {
                         emptyMessage("No presets yet. Create one, import a file, or download one from the AutoEQ catalog.")
                     }
                 } else if searchResult.entries.isEmpty {
@@ -441,7 +578,8 @@ struct EQManagerPresetChooser: View {
             EQManagerPresetMenu(
                 title: entry.name,
                 onExport: { export(entry) },
-                onDelete: isDeletable(entry) ? { deleteCandidate = entry } : nil
+                onDelete: isDeletable(entry) ? { deleteCandidate = entry } : nil,
+                folderMenu: folderMenu(for: entry)
             )
         }
     }
@@ -710,12 +848,26 @@ struct EQManagerImportSheet: View {
 
 /// The right-click menu of a preset row, drawn by AppKit: SwiftUI's contextMenu does not show
 /// a red item. Headed with the preset's name, so a misclick shows which one it is about, then
-/// Export..., then Delete... in red for the presets and templates of the library.
+/// Export..., the folder items for the presets and templates of the library, then Delete... in
+/// red for them.
 struct EQManagerPresetMenu: NSViewRepresentable {
+    /// Moving a preset between folders
+    struct FolderMenu {
+        /// ID and name of each folder, in the list's order
+        let folders: [(id: String, name: String)]
+        let currentFolderID: String?
+        /// Nil takes the preset out of its folder
+        let onMove: (_ folderID: String?) -> Void
+        /// Asks for a name, then puts the preset in the new folder
+        let onNewFolder: () -> Void
+    }
+
     let title: String
     let onExport: () -> Void
     /// Nil for a preset that can't be deleted: the menu has no Delete then
     let onDelete: (() -> Void)?
+    /// Nil for a preset that can't be put in a folder (a catalog profile)
+    var folderMenu: FolderMenu? = nil
 
     func makeNSView(context: Context) -> RightClickView { RightClickView() }
 
@@ -723,12 +875,14 @@ struct EQManagerPresetMenu: NSViewRepresentable {
         view.title = title
         view.onExport = onExport
         view.onDelete = onDelete
+        view.folderMenu = folderMenu
     }
 
     final class RightClickView: NSView {
         var title = ""
         var onExport: () -> Void = {}
         var onDelete: (() -> Void)?
+        var folderMenu: FolderMenu?
 
         /// Takes right clicks (and control-clicks) only: the row under it keeps its hover,
         /// clicks and buttons.
@@ -748,7 +902,36 @@ struct EQManagerPresetMenu: NSViewRepresentable {
             export.target = self
             menu.addItem(export)
 
+            if let folderMenu {
+                menu.addItem(.separator())
+                let moveItem = NSMenuItem(title: "Move to Folder", action: nil, keyEquivalent: "")
+                let submenu = NSMenu()
+                submenu.autoenablesItems = false
+                for folder in folderMenu.folders {
+                    let item = NSMenuItem(title: folder.name, action: #selector(folderChosen(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = folder.id
+                    // The folder it is in is checked, and choosing it again does nothing
+                    item.state = folder.id == folderMenu.currentFolderID ? .on : .off
+                    item.isEnabled = folder.id != folderMenu.currentFolderID
+                    submenu.addItem(item)
+                }
+                if !folderMenu.folders.isEmpty { submenu.addItem(.separator()) }
+                let newFolder = NSMenuItem(title: "New Folder...", action: #selector(newFolderChosen), keyEquivalent: "")
+                newFolder.target = self
+                submenu.addItem(newFolder)
+                moveItem.submenu = submenu
+                menu.addItem(moveItem)
+
+                if folderMenu.currentFolderID != nil {
+                    let remove = NSMenuItem(title: "Remove from Folder", action: #selector(removeFromFolderChosen), keyEquivalent: "")
+                    remove.target = self
+                    menu.addItem(remove)
+                }
+            }
+
             if onDelete != nil {
+                if folderMenu != nil { menu.addItem(.separator()) }
                 let label = "Delete..."
                 let item = NSMenuItem(title: label, action: #selector(deleteChosen), keyEquivalent: "")
                 item.target = self
@@ -762,6 +945,12 @@ struct EQManagerPresetMenu: NSViewRepresentable {
         }
 
         @objc private func exportChosen() { onExport() }
+        @objc private func folderChosen(_ sender: NSMenuItem) {
+            guard let id = sender.representedObject as? String else { return }
+            folderMenu?.onMove(id)
+        }
+        @objc private func newFolderChosen() { folderMenu?.onNewFolder() }
+        @objc private func removeFromFolderChosen() { folderMenu?.onMove(nil) }
         @objc private func deleteChosen() { onDelete?() }
     }
 }
