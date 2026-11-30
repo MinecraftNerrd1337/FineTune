@@ -1715,22 +1715,16 @@ final class ProcessTapController: ProcessTapControlling {
                 }
             }
 
-            // The device's left and right swapped before its correction, so that each of its
-            // drivers keeps its own
-            if swapStereo {
-                StereoChannelSwap.apply(
-                    outputSamples, frames: frameCount, channels: outputChannels, left: safeLeft, right: safeRight
-                )
-            }
-
             if let eq = eq, eq.isEnabled, eqCanProcessStereoInterleaved {
                 eq.process(input: outputSamples, output: outputSamples, frameCount: frameCount)
             }
 
-            // Per-device AutoEQ correction (after per-app EQ)
-            if let autoEQProc, autoEQProc.isEnabled, eqCanProcessStereoInterleaved {
-                autoEQProc.process(input: outputSamples, output: outputSamples, frameCount: frameCount)
-            }
+            // The device's own stage (swap, AutoEQ correction), after the per-app EQ
+            DeviceOutputStage.process(
+                outputSamples, frames: frameCount, channels: outputChannels,
+                left: safeLeft, right: safeRight, swapStereo: swapStereo,
+                autoEQ: eqCanProcessStereoInterleaved ? autoEQProc : nil
+            )
 
             // Loudness Equalization (before loudness compensation)
             if let loudnessEqualizerProc, loudnessEqualizerProc.isEnabled, eqCanProcessStereoInterleaved {

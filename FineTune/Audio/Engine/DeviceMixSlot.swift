@@ -343,17 +343,10 @@ enum DeviceMixRenderer {
         }
         guard mixed > 0, !forceSilence else { return 0 }
 
-        // The device's left and right swapped before its correction, so that each of its
-        // drivers keeps its own
-        if swapStereo {
-            StereoChannelSwap.apply(mix, frames: frames, channels: 2, left: 0, right: 1)
-        }
-
-        // The device's correction, once for every app
-        let corrected = autoEQ?.isEnabled ?? false
-        if let autoEQ, corrected {
-            autoEQ.process(input: mix, output: mix, frameCount: frames)
-        }
+        // The device's own stage (swap, AutoEQ correction), once for every app
+        let corrected = DeviceOutputStage.process(
+            mix, frames: frames, channels: 2, left: 0, right: 1, swapStereo: swapStereo, autoEQ: autoEQ
+        )
         // One app through a neutral chain stays bit-transparent; a sum or a correction can
         // go above unity
         if corrected || mixed > 1 {
