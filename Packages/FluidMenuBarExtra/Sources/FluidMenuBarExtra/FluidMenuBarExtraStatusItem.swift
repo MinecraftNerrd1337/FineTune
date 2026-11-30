@@ -24,6 +24,12 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
     /// Whether the status item was told the window is being presented from it
     private var isPresenting = false
 
+    /// From the start of the fade out until the window is ordered out
+    private var isClosing = false
+
+    /// While the presentation restarts for a focus change, which moves the focus itself
+    private var isRestarting = false
+
     var alignment: PopUpAlignment
     var screenClippingBehaviour: ScreenClippingBehaviour {
         didSet {
@@ -132,9 +138,25 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
 
         window.delegate = self
         localEventMonitor?.start()
+
+        // Another app's menu bar item takes the highlight without telling this one, and gives it
+        // back to nobody when it closes. These are the moments the highlight is taken back,
+        // whichever of the app's windows has the focus (all are posted on the main thread).
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(anyWindowDidBecomeKey(_:)),
+                           name: NSWindow.didBecomeKeyNotification, object: nil)
+        center.addObserver(self, selector: #selector(appDidBecomeActive(_:)),
+                           name: NSApplication.didBecomeActiveNotification, object: nil)
+        // Posted by every menu, in any app, when it closes: a menu bar item's menu among them.
+        // Delivered at once: AppKit otherwise holds distributed notifications while the app is
+        // not active, which it rarely is with the panel kept open
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(menuTrackingDidEnd(_:)),
+                                                            name: .endMenuTracking, object: nil,
+                                                            suspensionBehavior: .deliverImmediately)
     }
 
     deinit {
+        DistributedNotificationCenter.default().removeObserver(self)
         statusItemVisibilityObservation?.invalidate()
         NSStatusBar.system.removeStatusItem(statusItem)
     }
@@ -172,7 +194,9 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
         setButtonHighlighted(to: true)
         // Back in a panel kept open: another menu bar item may have taken the highlight since,
         // without the status item saying so, so the presentation starts over
-        beginPresentation(restart: true)
+        if !isRestarting {
+            beginPresentation(restart: true)
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -197,6 +221,7 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
     }
     
     func dismissWindow() {
+        isClosing = true
         // Tells the system to cancel persisting the menu bar in full screen mode.
         DistributedNotificationCenter.default().post(name: .endMenuTracking, object: nil)
         endPresentation()
@@ -211,6 +236,7 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
             self?.window.orderOut(nil)
             self?.window.alphaValue = 1
             self?.setButtonHighlighted(to: false)
+            self?.isClosing = false
         }
     }
 
@@ -233,6 +259,54 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "FluidMenuBarExtra",
                                        category: "MenuBarPresentation")
 
+    /// Any of the app's windows other than this one: the window itself restarts in
+    /// windowDidBecomeKey
+    @objc private func anyWindowDidBecomeKey(_ notification: Notification) {
+        guard (notification.object as? NSWindow) !== window else { return }
+        restartPresentationKeepingFocus(reason: "window became key")
+    }
+
+    @objc private func appDidBecomeActive(_ notification: Notification) {
+        restartPresentationKeepingFocus(reason: "app became active")
+    }
+
+    /// Only while FineTune is the active app. Presenting makes the window key, which in front of
+    /// another app would take that app's keyboard; the highlight then waits for FineTune's
+    /// next focus instead.
+    @objc private func menuTrackingDidEnd(_ notification: Notification) {
+        guard NSApplication.shared.isActive else {
+            Self.logger.debug("A menu closed; waiting for FineTune's next focus")
+            return
+        }
+        restartPresentationKeepingFocus(reason: "a menu closed")
+    }
+
+    /// The menu bar makes the presented window key: the keyboard is given back to whichever of
+    /// the app's windows had it, both right away and once the presentation has settled.
+    private func restartPresentationKeepingFocus(reason: String) {
+        guard window.isVisible, !isClosing, !isRestarting else { return }
+        Self.logger.debug("Restarting the presentation: \(reason)")
+        isRestarting = true
+        let previousKeyWindow = NSApplication.shared.keyWindow
+
+        beginPresentation(restart: true)
+        restoreKeyWindow(previousKeyWindow)
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.restoreKeyWindow(previousKeyWindow)
+            self.isRestarting = false
+        }
+    }
+
+    private func restoreKeyWindow(_ previousKeyWindow: NSWindow?) {
+        guard window.isKeyWindow,
+              let previousKeyWindow, previousKeyWindow !== window, previousKeyWindow.isVisible
+        else { return }
+        Self.logger.debug("Giving the keyboard back to \(previousKeyWindow.title)")
+        previousKeyWindow.makeKey()
+    }
+
     private func beginPresentation(restart: Bool = false) {
         // Another app's menu bar item takes the highlight without cancelling this presentation,
         // and the status item still says it presents (_isPresentingContent stays true)
@@ -241,7 +315,7 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
             endPresentation()
         }
 
-        guard !isPresenting, window.isVisible,
+        guard !isPresenting, window.isVisible, !isClosing,
               let method = class_getInstanceMethod(type(of: statusItem), Self.willPresentSelector),
               class_getInstanceMethod(type(of: statusItem), Self.didPresentSelector) != nil
         else { return }
