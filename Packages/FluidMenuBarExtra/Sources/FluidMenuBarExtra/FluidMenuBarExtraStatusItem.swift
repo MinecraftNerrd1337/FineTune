@@ -7,6 +7,7 @@
 //
 
 import AppKit
+import os
 import SwiftUI
 
 /// An individual element displayed in the system menu bar that displays a window
@@ -19,6 +20,9 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
 
     private var localEventMonitor: EventMonitor?
     private var globalEventMonitor: EventMonitor?
+
+    /// Whether the status item was told the window is being presented from it
+    private var isPresenting = false
 
     var alignment: PopUpAlignment
     var screenClippingBehaviour: ScreenClippingBehaviour {
@@ -151,6 +155,7 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
         // Tells the system to persist the menu bar in full screen mode.
         DistributedNotificationCenter.default().post(name: .beginMenuTracking, object: nil)
         window.makeKeyAndOrderFront(nil)
+        beginPresentation()
     }
 
     var isVisible: Bool {
@@ -165,6 +170,9 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         globalEventMonitor?.start()
         setButtonHighlighted(to: true)
+        // Back in a panel kept open: another menu bar item may have taken the highlight since,
+        // without the status item saying so, so the presentation starts over
+        beginPresentation(restart: true)
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -191,6 +199,7 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
     func dismissWindow() {
         // Tells the system to cancel persisting the menu bar in full screen mode.
         DistributedNotificationCenter.default().post(name: .endMenuTracking, object: nil)
+        endPresentation()
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.3
@@ -207,6 +216,77 @@ final class FluidMenuBarExtraStatusItem: NSObject, NSWindowDelegate {
 
     private func setButtonHighlighted(to highlight: Bool) {
         statusItem.button?.highlight(highlight)
+    }
+
+    // MARK: - Presentation
+
+    // Since macOS 26 the menu bar draws a status item's highlight itself, and only while the
+    // item says it is presenting content; the button's own highlight no longer shows. NSPopover
+    // tells it with these two private methods, the first when it shows and the second when it
+    // closes, passing itself as the content. The window is passed here the same way. If they are
+    // gone (older macOS, or a future one), nothing is called and the button's highlight above is
+    // all there is.
+
+    private static let willPresentSelector = NSSelectorFromString("_willPresentContent:cancellationHandler:")
+    private static let didPresentSelector = NSSelectorFromString("_didPresentContent:")
+
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "FluidMenuBarExtra",
+                                       category: "MenuBarPresentation")
+
+    private func beginPresentation(restart: Bool = false) {
+        // Another app's menu bar item takes the highlight without cancelling this presentation,
+        // and the status item still says it presents (_isPresentingContent stays true)
+        if isPresenting, restart {
+            Self.logger.debug("Presenting again")
+            endPresentation()
+        }
+
+        guard !isPresenting, window.isVisible,
+              let method = class_getInstanceMethod(type(of: statusItem), Self.willPresentSelector),
+              class_getInstanceMethod(type(of: statusItem), Self.didPresentSelector) != nil
+        else { return }
+
+        // The menu bar can cancel the presentation, for example when another menu bar item
+        // opens. The window then closes as it would on focus loss, unless it is kept open.
+        let cancellationHandler: @convention(block) () -> Void = { [weak self] in
+            DispatchQueue.main.async {
+                self?.presentationWasCancelled()
+            }
+        }
+
+        typealias WillPresent = @convention(c) (NSStatusItem, Selector, AnyObject, AnyObject) -> Void
+        let willPresent = unsafeBitCast(method_getImplementation(method), to: WillPresent.self)
+        willPresent(statusItem, Self.willPresentSelector, window,
+                    unsafeBitCast(cancellationHandler, to: AnyObject.self))
+        isPresenting = true
+        Self.logger.debug("Presenting")
+    }
+
+    private func endPresentation() {
+        guard isPresenting,
+              let method = class_getInstanceMethod(type(of: statusItem), Self.didPresentSelector)
+        else { return }
+        isPresenting = false
+
+        typealias DidPresent = @convention(c) (NSStatusItem, Selector, AnyObject) -> Void
+        let didPresent = unsafeBitCast(method_getImplementation(method), to: DidPresent.self)
+        didPresent(statusItem, Self.didPresentSelector, window)
+        Self.logger.debug("Ended presentation")
+    }
+
+    /// Ends the presentation as NSPopover does when it closes on cancellation. A window kept
+    /// open stays, and presents again the next time it becomes key.
+    private func presentationWasCancelled() {
+        guard isPresenting else { return }
+        Self.logger.debug("Presentation cancelled by the menu bar")
+        endPresentation()
+        // Called on the main queue
+        let dismissesOnFocusLoss = MainActor.assumeIsolated {
+            FluidMenuBarExtraBehavior.dismissesOnFocusLoss
+        }
+        if dismissesOnFocusLoss {
+            dismissWindow()
+        }
     }
 
     func setWindowFrame(size: CGSize? = nil,
