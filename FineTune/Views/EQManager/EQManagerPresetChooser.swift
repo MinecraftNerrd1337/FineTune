@@ -176,6 +176,7 @@ struct EQManagerPresetChooser: View {
                 // the sidebar button or on the sidebar itself
                 if !isSidebarPinned && isSidebarPeeking {
                     sidebar
+                        .shadow(color: .black.opacity(0.15), radius: 6, x: 2)
                         .onHover { isOn in
                             isPointerOnSidebar = isOn
                             if !isOn { hidePeekSoon() }
@@ -366,7 +367,12 @@ struct EQManagerPresetChooser: View {
         .frame(maxHeight: .infinity, alignment: .top)
         // Opaque, so the sidebar looks the same over the list as beside it
         .background(Color(nsColor: .windowBackgroundColor))
-        .overlay(alignment: .trailing) { Divider() }
+        // A Divider is horizontal outside a stack, so draw the vertical line
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(width: 1)
+        }
     }
 
     private func displayName(of folder: LibraryFolder) -> String {
