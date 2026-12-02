@@ -78,14 +78,11 @@ struct EQManagerPresetChooser: View {
     @State private var newEngine: AutoEQCorrectionEngine = .minimumPhaseFIR
     @FocusState private var isSearchFocused: Bool
 
-    /// Wide enough for most headphone names in full, beside the sidebar when it stays open.
-    private static let listWidth: CGFloat = 600
+    /// Wide enough for most headphone names in full beside the open sidebar. The sheet keeps
+    /// its width: closing the sidebar gives its room to the list.
+    private static let width: CGFloat = 790
     private static let sidebarWidth: CGFloat = 190
     private static let height: CGFloat = 520
-
-    private var width: CGFloat {
-        mode == .choose && isSidebarPinned ? Self.listWidth + Self.sidebarWidth : Self.listWidth
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -94,7 +91,7 @@ struct EQManagerPresetChooser: View {
             case .create: createView
             }
         }
-        .frame(width: width, height: Self.height)
+        .frame(width: Self.width, height: Self.height)
         .fileImporter(isPresented: $isImporterPresented, allowedContentTypes: [.plainText]) { result in
             if case .success(let url) = result { importFile(url) }
         }
@@ -156,7 +153,7 @@ struct EQManagerPresetChooser: View {
             HStack(spacing: 0) {
                 if isSidebarPinned {
                     sidebar
-                    Divider()
+                        .transition(.move(edge: .leading))
                 }
                 VStack(spacing: 0) {
                     searchField
@@ -175,25 +172,18 @@ struct EQManagerPresetChooser: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                // Shown while the pointer is on the sidebar button or on the sidebar itself
+                // The same sidebar, over the list without moving it, while the pointer is on
+                // the sidebar button or on the sidebar itself
                 if !isSidebarPinned && isSidebarPeeking {
                     sidebar
-                        .background(.regularMaterial)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(DesignTokens.Colors.textTertiary.opacity(0.2))
-                        )
-                        .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
-                        .padding(.leading, DesignTokens.Spacing.xs)
-                        .padding(.bottom, DesignTokens.Spacing.xs)
                         .onHover { isOn in
                             isPointerOnSidebar = isOn
                             if !isOn { hidePeekSoon() }
                         }
-                        .transition(.move(edge: .leading).combined(with: .opacity))
+                        .transition(.move(edge: .leading))
                 }
             }
+            .clipped()
 
             Divider()
 
@@ -265,9 +255,20 @@ struct EQManagerPresetChooser: View {
     private var titleBar: some View {
         HStack(spacing: DesignTokens.Spacing.sm) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    isSidebarPinned.toggle()
-                    isSidebarPeeking = false
+                if isSidebarPeeking && !isSidebarPinned {
+                    // The hovered sidebar is already in place: it stays put, and the list makes
+                    // room for it
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        isSidebarPinned = true
+                        isSidebarPeeking = false
+                    }
+                } else {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isSidebarPinned.toggle()
+                        isSidebarPeeking = false
+                    }
                 }
             } label: {
                 Image(systemName: "sidebar.left")
@@ -363,6 +364,9 @@ struct EQManagerPresetChooser: View {
         }
         .frame(width: Self.sidebarWidth)
         .frame(maxHeight: .infinity, alignment: .top)
+        // Opaque, so the sidebar looks the same over the list as beside it
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .trailing) { Divider() }
     }
 
     private func displayName(of folder: LibraryFolder) -> String {
