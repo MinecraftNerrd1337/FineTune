@@ -73,6 +73,8 @@ struct EQManagerPresetChooser: View {
     /// the pointer has left the button
     @State private var ignoresSidebarButtonHover = false
     @State private var isPointerOnSidebar = false
+    /// The list is scrolled down, so its title casts a shadow over it
+    @State private var isListScrolled = false
     /// The folder a dragged preset is over
     @State private var dropTargetKey: String?
 
@@ -163,6 +165,7 @@ struct EQManagerPresetChooser: View {
                         .padding(.horizontal, DesignTokens.Spacing.lg)
                         .padding(.bottom, DesignTokens.Spacing.sm)
                     Divider()
+                    listTitle
                     list
                     if let errorMessage {
                         Text(errorMessage)
@@ -255,16 +258,13 @@ struct EQManagerPresetChooser: View {
         }
     }
 
-    /// The title, after the sidebar button while the sidebar is closed. The open sidebar has the
-    /// button at the same place.
+    /// The sidebar button and the open folder while the sidebar is closed. The open sidebar has
+    /// the button at the same place.
     private var titleBar: some View {
         HStack(spacing: DesignTokens.Spacing.sm) {
             if !isSidebarPinned {
                 sidebarButton(inTitleBar: true)
             }
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(DesignTokens.Colors.textPrimary)
             if !isSidebarPinned {
                 // The open folder, after a folder icon so it reads as one
                 HStack(spacing: 4) {
@@ -279,7 +279,36 @@ struct EQManagerPresetChooser: View {
             }
             Spacer()
         }
+        // As tall as the sidebar button, even with nothing in the bar
+        .frame(minHeight: 22)
         .modifier(TopRowPadding())
+    }
+
+    /// What picking a preset does, above the list. It stays put while the list scrolls under
+    /// it, and casts a shadow once the list is scrolled.
+    private var listTitle: some View {
+        Text(title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(DesignTokens.Colors.textPrimary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, DesignTokens.Spacing.lg)
+            .padding(.top, DesignTokens.Spacing.sm)
+            .padding(.bottom, DesignTokens.Spacing.xs)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .overlay(alignment: .bottom) {
+                LinearGradient(
+                    colors: [.black.opacity(0.12), .black.opacity(0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 5)
+                .offset(y: 5)
+                .opacity(isListScrolled ? 1 : 0)
+                .animation(.easeOut(duration: 0.15), value: isListScrolled)
+                .allowsHitTesting(false)
+            }
+            // Above the list, so the shadow is drawn over it
+            .zIndex(1)
     }
 
     /// The same padding for the title bar and the sidebar's top row, so the sidebar button does
@@ -675,65 +704,79 @@ struct EQManagerPresetChooser: View {
     @ViewBuilder
     private var list: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                if debouncedQuery.isEmpty {
-                    let folder = selectedFolder
-                    let shown = shownEntry
-                    let base = basePresetID.flatMap { libraryOrCatalogEntry($0) }
-                    let hasShortcuts = shown != nil || base != nil
+            VStack(spacing: 0) {
+                // Tells whether the list is scrolled down
+                GeometryReader { geo in
+                    Color.clear
+                        .onChange(of: geo.frame(in: .named(Self.listSpace)).minY < -1) { _, isScrolled in
+                            isListScrolled = isScrolled
+                        }
+                }
+                .frame(height: 0)
 
-                    // The preset shown first, without a title
-                    if let shown {
-                        row(shown, hoverKey: "shown", onDeselect: onDeselect)
-                    }
-                    // The preset compared with, first, so the same one is not picked twice
-                    if let base {
-                        row(base, hoverKey: "base")
-                    }
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if debouncedQuery.isEmpty {
+                        let folder = selectedFolder
+                        let shown = shownEntry
+                        let base = basePresetID.flatMap { libraryOrCatalogEntry($0) }
+                        let hasShortcuts = shown != nil || base != nil
 
-                    if folder == .favorites {
-                        let favorites = favoriteEntries
-                        if favorites.isEmpty {
-                            emptyMessage("No favorites. Click the star of a preset to add it here.")
+                        // The preset shown first, without a title
+                        if let shown {
+                            row(shown, hoverKey: "shown", onDeselect: onDeselect)
+                        }
+                        // The preset compared with, first, so the same one is not picked twice
+                        if let base {
+                            row(base, hoverKey: "base")
+                        }
+
+                        if folder == .favorites {
+                            let favorites = favoriteEntries
+                            if favorites.isEmpty {
+                                emptyMessage("No favorites. Click the star of a preset to add it here.")
+                            } else {
+                                sectionTitle("Favorites", isFirst: !hasShortcuts)
+                                ForEach(favorites.map { SectionEntry(section: "favorites", entry: $0) }) { row($0.entry) }
+                            }
                         } else {
-                            sectionTitle("Favorites", isFirst: !hasShortcuts)
-                            ForEach(favorites.map { SectionEntry(section: "favorites", entry: $0) }) { row($0.entry) }
+                            let folderProfiles = profiles(in: folder)
+                            let presets = folderProfiles.filter { !$0.isTemplate }.map { libraryEntry($0) }
+                            let templates = folderProfiles.filter(\.isTemplate).map { libraryEntry($0) }
+                            if !presets.isEmpty {
+                                sectionTitle("Presets", isFirst: !hasShortcuts)
+                                ForEach(presets.map { SectionEntry(section: "presets", entry: $0) }) { row($0.entry) }
+                            }
+                            if !templates.isEmpty {
+                                sectionTitle("Templates", isFirst: !hasShortcuts && presets.isEmpty)
+                                ForEach(templates.map { SectionEntry(section: "templates", entry: $0) }) { row($0.entry) }
+                            }
+                            if presets.isEmpty && templates.isEmpty {
+                                emptyMessage(folder == .defaultFolder
+                                    ? "No presets here. Create one, import a file, or search the AutoEQ catalog."
+                                    : "This folder is empty. Drag presets onto it in the sidebar, or move them here from their right-click menu.")
+                            }
                         }
+                    } else if searchResult.entries.isEmpty {
+                        emptyMessage("No presets found")
                     } else {
-                        let folderProfiles = profiles(in: folder)
-                        let presets = folderProfiles.filter { !$0.isTemplate }.map { libraryEntry($0) }
-                        let templates = folderProfiles.filter(\.isTemplate).map { libraryEntry($0) }
-                        if !presets.isEmpty {
-                            sectionTitle("Presets", isFirst: !hasShortcuts)
-                            ForEach(presets.map { SectionEntry(section: "presets", entry: $0) }) { row($0.entry) }
+                        ForEach(searchResult.entries) { row($0) }
+                        if searchResult.totalCount > searchResult.entries.count {
+                            Text("Showing \(searchResult.entries.count) of \(searchResult.totalCount) results")
+                                .font(.system(size: 10))
+                                .foregroundStyle(DesignTokens.Colors.textTertiary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, DesignTokens.Spacing.xs)
                         }
-                        if !templates.isEmpty {
-                            sectionTitle("Templates", isFirst: !hasShortcuts && presets.isEmpty)
-                            ForEach(templates.map { SectionEntry(section: "templates", entry: $0) }) { row($0.entry) }
-                        }
-                        if presets.isEmpty && templates.isEmpty {
-                            emptyMessage(folder == .defaultFolder
-                                ? "No presets here. Create one, import a file, or search the AutoEQ catalog."
-                                : "This folder is empty. Drag presets onto it in the sidebar, or move them here from their right-click menu.")
-                        }
-                    }
-                } else if searchResult.entries.isEmpty {
-                    emptyMessage("No presets found")
-                } else {
-                    ForEach(searchResult.entries) { row($0) }
-                    if searchResult.totalCount > searchResult.entries.count {
-                        Text("Showing \(searchResult.entries.count) of \(searchResult.totalCount) results")
-                            .font(.system(size: 10))
-                            .foregroundStyle(DesignTokens.Colors.textTertiary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, DesignTokens.Spacing.xs)
                     }
                 }
+                .padding(DesignTokens.Spacing.sm)
             }
-            .padding(DesignTokens.Spacing.sm)
         }
+        .coordinateSpace(.named(Self.listSpace))
         .frame(maxHeight: .infinity)
     }
+
+    private static let listSpace = "EQManagerPresetChooser.list"
 
     /// The preset shown, listed first.
     private var shownEntry: AutoEQCatalogEntry? {
