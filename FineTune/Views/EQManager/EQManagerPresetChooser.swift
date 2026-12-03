@@ -730,31 +730,18 @@ struct EQManagerPresetChooser: View {
                             row(base, hoverKey: "base")
                         }
 
-                        if folder == .favorites {
-                            let favorites = favoriteEntries
-                            if favorites.isEmpty {
-                                emptyMessage("No favorites. Click the star of a preset to add it here.")
-                            } else {
-                                sectionTitle("Favorites", isFirst: !hasShortcuts)
-                                ForEach(favorites.map { SectionEntry(section: "favorites", entry: $0) }) { row($0.entry) }
-                            }
-                        } else {
-                            let folderProfiles = profiles(in: folder)
-                            let presets = folderProfiles.filter { !$0.isTemplate }.map { libraryEntry($0) }
-                            let templates = folderProfiles.filter(\.isTemplate).map { libraryEntry($0) }
-                            if !presets.isEmpty {
-                                sectionTitle("Presets", isFirst: !hasShortcuts)
-                                ForEach(presets.map { SectionEntry(section: "presets", entry: $0) }) { row($0.entry) }
-                            }
-                            if !templates.isEmpty {
-                                sectionTitle("Templates", isFirst: !hasShortcuts && presets.isEmpty)
-                                ForEach(templates.map { SectionEntry(section: "templates", entry: $0) }) { row($0.entry) }
-                            }
-                            if presets.isEmpty && templates.isEmpty {
-                                emptyMessage(folder == .defaultFolder
-                                    ? "No presets here. Create one, import a file, or search the AutoEQ catalog."
-                                    : "This folder is empty. Drag presets onto it in the sidebar, or move them here from their right-click menu.")
-                            }
+                        // One list sorted by name: a template says so on its second line
+                        let entries = folder == .favorites
+                            ? favoriteEntries
+                            : profiles(in: folder).map { libraryEntry($0) }
+                        if hasShortcuts && !entries.isEmpty {
+                            Divider()
+                                .padding(.horizontal, DesignTokens.Spacing.sm)
+                                .padding(.vertical, DesignTokens.Spacing.xs)
+                        }
+                        ForEach(entries) { row($0) }
+                        if entries.isEmpty {
+                            emptyMessage(emptyFolderMessage(folder))
                         }
                     } else if searchResult.entries.isEmpty {
                         emptyMessage("No presets found")
@@ -807,25 +794,15 @@ struct EQManagerPresetChooser: View {
         searchResult = profileManager.search(query: debouncedQuery, limit: 100, scope: .library)
     }
 
-    /// A row of one section of the library list.
-    private struct SectionEntry: Identifiable {
-        let section: String
-        let entry: AutoEQCatalogEntry
-        var id: String { "\(section)/\(entry.id)" }
+    private func emptyFolderMessage(_ folder: LibraryFolder) -> String {
+        switch folder {
+        case .favorites: "No favorites. Click the star of a preset to add it here."
+        case .defaultFolder: "No presets here. Create one, import a file, or search the AutoEQ catalog."
+        case .folder: "This folder is empty. Drag presets onto it in the sidebar, or move them here from their right-click menu."
+        }
     }
 
-    /// A section header; the ones after the first get more room above them.
-    private func sectionTitle(_ title: String, isFirst: Bool) -> some View {
-        Text(title.uppercased())
-            .font(.system(size: 9, weight: .bold))
-            .tracking(1.0)
-            .foregroundStyle(DesignTokens.Colors.textTertiary)
-            .padding(.horizontal, DesignTokens.Spacing.sm)
-            .padding(.top, isFirst ? DesignTokens.Spacing.sm : DesignTokens.Spacing.xl)
-            .padding(.bottom, DesignTokens.Spacing.xxs)
-    }
-
-    /// A preset; `hoverKey` sets a shortcut row apart from the same preset in its section.
+    /// A preset; `hoverKey` sets a shortcut row apart from the same preset in the list.
     /// `onDeselect` adds a cross on hover to the preset shown. A preset of the library can be
     /// dragged onto a folder of the sidebar.
     private func row(

@@ -148,10 +148,10 @@ final class AutoEQProfileManager {
         return profiles[id]?.name ?? catalogEntry(for: id)?.name
     }
 
-    /// Second line of a library entry: where it came from.
+    /// Second line of a library entry: where it came from, and whether it is a template.
     func libraryLabel(of profile: AutoEQProfile) -> String {
-        if let template = templateName(of: profile) { return "Custom · From \(template)" }
-        return profile.sourceLabel ?? "Imported"
+        let origin = templateName(of: profile).map { "Custom · From \($0)" } ?? profile.sourceLabel ?? "Imported"
+        return profile.isTemplate ? "\(origin) • TEMPLATE" : origin
     }
 
     // MARK: - Import / Delete
