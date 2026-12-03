@@ -286,14 +286,15 @@ struct EQManagerPresetChooser: View {
                 .foregroundStyle(DesignTokens.Colors.textPrimary)
             Spacer()
             if allowsCreation {
-                Button("New Preset...") {
+                Button("New Preset...", systemImage: "plus") {
                     newName = ""
                     mode = .create
                 }
-                Button("Import File...") { isImporterPresented = true }
+                Button("Import File...", systemImage: "square.and.arrow.up") { isImporterPresented = true }
                     .help("A ParametricEQ.txt or GraphicEQ.txt file from AutoEQ, Wavelet or Equalizer APO")
             }
         }
+        .labelStyle(.titleAndIcon)
         .controlSize(.small)
         .frame(minHeight: 22)
         .padding(.horizontal, DesignTokens.Spacing.lg)
