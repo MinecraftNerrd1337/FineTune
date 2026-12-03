@@ -665,7 +665,7 @@ struct EQManagerRootView: View {
             settings: settings,
             profileManager: profileManager,
             selectedPresetID: chooserSelection(purpose),
-            basePresetID: purpose == .compare ? editor?.draft.id : nil,
+            basePresetID: purpose == .select ? nil : editor?.draft.id,
             title: chooserTitle(purpose),
             allowsCreation: selects,
             onChoose: { profile in

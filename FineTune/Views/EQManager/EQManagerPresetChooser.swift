@@ -10,15 +10,15 @@ import UniformTypeIdentifiers
 /// The library is sorted in folders, picked in a sidebar on the left: Favorites, Default, which
 /// holds every preset not put in another folder, then the user's folders. The sidebar can be
 /// kept open, or shown while the pointer is on its button, to pick a folder in one click. Each
-/// folder lists its presets, then its templates (imported files and downloaded catalog
-/// profiles), whose changes are saved as new presets. A search looks through every folder.
+/// folder lists its presets and templates (imported files and downloaded catalog profiles,
+/// whose changes are saved as new presets) by name. A search looks through every folder.
 @MainActor
 struct EQManagerPresetChooser: View {
     @Bindable var settings: SettingsManager
     let profileManager: AutoEQProfileManager
     let selectedPresetID: String?
-    /// While choosing a preset to compare with: the preset shown, which the chosen one is
-    /// compared with. Listed first and marked, it cannot be chosen.
+    /// While choosing a preset to compare with or to take the bands of: the preset shown.
+    /// Listed first and marked, it cannot be chosen.
     var basePresetID: String? = nil
     var title = "Choose a Preset"
     /// Shows the New Preset and Import buttons.
@@ -195,14 +195,6 @@ struct EQManagerPresetChooser: View {
             Divider()
 
             HStack(spacing: DesignTokens.Spacing.sm) {
-                if allowsCreation {
-                    Button("New Preset...") {
-                        newName = ""
-                        mode = .create
-                    }
-                    Button("Import File...") { isImporterPresented = true }
-                        .help("A ParametricEQ.txt or GraphicEQ.txt file from AutoEQ, Wavelet or Equalizer APO")
-                }
                 Button("Search AutoEQ Catalog...") { isCatalogPresented = true }
                     .help("Thousands of headphones measured by the AutoEQ project")
                 Spacer()
@@ -284,31 +276,44 @@ struct EQManagerPresetChooser: View {
         .modifier(TopRowPadding())
     }
 
-    /// What picking a preset does, above the list. It stays put while the list scrolls under
-    /// it, and casts a shadow once the list is scrolled.
+    /// What picking a preset does, above the list, with the New Preset and Import buttons at its
+    /// end. It stays put while the list scrolls under it, and casts a shadow once the list is
+    /// scrolled.
     private var listTitle: some View {
-        Text(title)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(DesignTokens.Colors.textPrimary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, DesignTokens.Spacing.lg)
-            .padding(.top, DesignTokens.Spacing.sm)
-            .padding(.bottom, DesignTokens.Spacing.xs)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .overlay(alignment: .bottom) {
-                LinearGradient(
-                    colors: [.black.opacity(0.12), .black.opacity(0)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 5)
-                .offset(y: 5)
-                .opacity(isListScrolled ? 1 : 0)
-                .animation(.easeOut(duration: 0.15), value: isListScrolled)
-                .allowsHitTesting(false)
+        HStack(spacing: DesignTokens.Spacing.xs) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DesignTokens.Colors.textPrimary)
+            Spacer()
+            if allowsCreation {
+                Button("New Preset...") {
+                    newName = ""
+                    mode = .create
+                }
+                Button("Import File...") { isImporterPresented = true }
+                    .help("A ParametricEQ.txt or GraphicEQ.txt file from AutoEQ, Wavelet or Equalizer APO")
             }
-            // Above the list, so the shadow is drawn over it
-            .zIndex(1)
+        }
+        .controlSize(.small)
+        .frame(minHeight: 22)
+        .padding(.horizontal, DesignTokens.Spacing.lg)
+        .padding(.top, DesignTokens.Spacing.sm)
+        .padding(.bottom, DesignTokens.Spacing.xs)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .bottom) {
+            LinearGradient(
+                colors: [.black.opacity(0.12), .black.opacity(0)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 5)
+            .offset(y: 5)
+            .opacity(isListScrolled ? 1 : 0)
+            .animation(.easeOut(duration: 0.15), value: isListScrolled)
+            .allowsHitTesting(false)
+        }
+        // Above the list, so the shadow is drawn over it
+        .zIndex(1)
     }
 
     /// The same padding for the title bar and the sidebar's top row, so the sidebar button does
