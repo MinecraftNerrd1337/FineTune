@@ -69,6 +69,9 @@ struct EQManagerPresetChooser: View {
     @AppStorage("EQManagerSelectedFolder") private var selectedFolderKey = LibraryFolder.defaultFolder.key
     @State private var isSidebarPeeking = false
     @State private var isPointerOnSidebarButton = false
+    /// Set when the sidebar closes under the pointer, so it does not open again on hover until
+    /// the pointer has left the button
+    @State private var ignoresSidebarButtonHover = false
     @State private var isPointerOnSidebar = false
     /// The folder a dragged preset is over
     @State private var dropTargetKey: String?
@@ -148,14 +151,14 @@ struct EQManagerPresetChooser: View {
 
     private var chooseView: some View {
         VStack(spacing: 0) {
-            titleBar
-
+            // The sidebar runs from the top of the window, so the title bar is beside it
             HStack(spacing: 0) {
                 if isSidebarPinned {
                     sidebar
                         .transition(.move(edge: .leading))
                 }
                 VStack(spacing: 0) {
+                    titleBar
                     searchField
                         .padding(.horizontal, DesignTokens.Spacing.lg)
                         .padding(.bottom, DesignTokens.Spacing.sm)
@@ -252,44 +255,13 @@ struct EQManagerPresetChooser: View {
         }
     }
 
-    /// The title, after the button that shows or hides the sidebar.
+    /// The title, after the sidebar button while the sidebar is closed. The open sidebar has the
+    /// button at the same place.
     private var titleBar: some View {
         HStack(spacing: DesignTokens.Spacing.sm) {
-            Button {
-                if isSidebarPeeking && !isSidebarPinned {
-                    // The hovered sidebar is already in place: it stays put, and the list makes
-                    // room for it
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        isSidebarPinned = true
-                        isSidebarPeeking = false
-                    }
-                } else {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isSidebarPinned.toggle()
-                        isSidebarPeeking = false
-                    }
-                }
-            } label: {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 13))
-                    .foregroundStyle(isSidebarPinned ? DesignTokens.Colors.textPrimary : DesignTokens.Colors.textSecondary)
-                    .frame(width: 26, height: 22)
-                    .contentShape(Rectangle())
+            if !isSidebarPinned {
+                sidebarButton(inTitleBar: true)
             }
-            .buttonStyle(.plain)
-            .help(isSidebarPinned ? "Hide the folders" : "Keep the folders open")
-            .accessibilityLabel(isSidebarPinned ? "Hide folders" : "Show folders")
-            .onHover { isOn in
-                isPointerOnSidebarButton = isOn
-                if isOn && !isSidebarPinned {
-                    withAnimation(.easeOut(duration: 0.15)) { isSidebarPeeking = true }
-                } else if !isOn {
-                    hidePeekSoon()
-                }
-            }
-
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(DesignTokens.Colors.textPrimary)
@@ -301,9 +273,63 @@ struct EQManagerPresetChooser: View {
             }
             Spacer()
         }
-        .padding(.horizontal, DesignTokens.Spacing.md)
-        .padding(.top, DesignTokens.Spacing.md)
-        .padding(.bottom, DesignTokens.Spacing.sm)
+        .modifier(TopRowPadding())
+    }
+
+    /// The same padding for the title bar and the sidebar's top row, so the sidebar button does
+    /// not move when the sidebar opens.
+    private struct TopRowPadding: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .padding(.horizontal, DesignTokens.Spacing.md)
+                .padding(.top, DesignTokens.Spacing.md)
+                .padding(.bottom, DesignTokens.Spacing.sm)
+        }
+    }
+
+    /// Click opens or closes the sidebar; hover shows it over the list.
+    private func sidebarButton(inTitleBar: Bool) -> some View {
+        Button {
+            if isSidebarPeeking && !isSidebarPinned {
+                // The hovered sidebar is already in place: it stays put, and the list makes
+                // room for it
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    isSidebarPinned = true
+                    isSidebarPeeking = false
+                }
+            } else {
+                if isSidebarPinned { ignoresSidebarButtonHover = true }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isSidebarPinned.toggle()
+                    isSidebarPeeking = false
+                }
+            }
+        } label: {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 13))
+                .foregroundStyle(DesignTokens.Colors.textSecondary)
+                .frame(width: 26, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isSidebarPinned ? "Hide the folders" : "Keep the folders open")
+        .accessibilityLabel(isSidebarPinned ? "Hide folders" : "Show folders")
+        .onContinuousHover { phase in
+            switch phase {
+            case .active:
+                isPointerOnSidebarButton = true
+                if !isSidebarPinned && !isSidebarPeeking && !ignoresSidebarButtonHover {
+                    withAnimation(.easeOut(duration: 0.15)) { isSidebarPeeking = true }
+                }
+            case .ended:
+                isPointerOnSidebarButton = false
+                // Only the title bar's button: the sidebar's own goes away as the sidebar closes
+                if inTitleBar { ignoresSidebarButtonHover = false }
+                hidePeekSoon()
+            }
+        }
     }
 
     /// Lets the pointer go from the button to the sidebar without it closing in between.
@@ -321,6 +347,12 @@ struct EQManagerPresetChooser: View {
         let folders = settings.autoEQPresetFolders
         let hasFavorites = !settings.favoriteAutoEQProfileIDs.isEmpty
         return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                sidebarButton(inTitleBar: false)
+                Spacer()
+            }
+            .modifier(TopRowPadding())
+
             HStack {
                 Text("FOLDERS")
                     .font(.system(size: 9, weight: .bold))
