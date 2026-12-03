@@ -266,10 +266,16 @@ struct EQManagerPresetChooser: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(DesignTokens.Colors.textPrimary)
             if !isSidebarPinned {
-                Text(displayName(of: selectedFolder))
-                    .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.Colors.textTertiary)
-                    .lineLimit(1)
+                // The open folder, after a folder icon so it reads as one
+                HStack(spacing: 4) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 11))
+                    Text(displayName(of: selectedFolder))
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(DesignTokens.Colors.textSecondary)
+                .accessibilityElement(children: .combine)
             }
             Spacer()
         }
