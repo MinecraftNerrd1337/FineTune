@@ -114,6 +114,17 @@ struct ShortcutsTab: View {
 
                 SettingsRowDivider()
                 SettingsRow(
+                    "Show in Full Screen",
+                    description: "Also show the HUD over an app that fills the screen, such as a video played full screen"
+                ) {
+                    Toggle("", isOn: $settings.appSettings.hudShowsInFullScreen)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                }
+
+                SettingsRowDivider()
+                SettingsRow(
                     "Absolute Position",
                     description: "While macOS Zoom magnifies the screen, show the HUD in the part you see"
                 ) {

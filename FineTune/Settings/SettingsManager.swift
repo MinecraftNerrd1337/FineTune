@@ -62,6 +62,7 @@ nonisolated struct AppSettings: Codable, Equatable {
     var hudAbsolutePosition: Bool = false          // Under macOS Zoom, the HUD in the part of the screen shown
     var hudLiquidGlass: Bool = true                // The HUD on Liquid Glass (macOS 26+), else on a blur
     var hudDisplay: HUDDisplay = .active          // The screen the HUD shows on
+    var hudShowsInFullScreen: Bool = false         // The HUD also over an app that fills the screen
     var volumeHotkeyStep: VolumeHotkeyStep = .normal  // Slider-domain step per keypress; user-configurable
 
     // Global Hotkeys
@@ -112,6 +113,7 @@ nonisolated struct AppSettings: Codable, Equatable {
         hudAbsolutePosition = try c.decodeIfPresent(Bool.self, forKey: .hudAbsolutePosition) ?? false
         hudLiquidGlass = try c.decodeIfPresent(Bool.self, forKey: .hudLiquidGlass) ?? true
         hudDisplay = try c.decodeIfPresent(HUDDisplay.self, forKey: .hudDisplay) ?? .active
+        hudShowsInFullScreen = try c.decodeIfPresent(Bool.self, forKey: .hudShowsInFullScreen) ?? false
         volumeHotkeyStep = try c.decodeIfPresent(VolumeHotkeyStep.self, forKey: .volumeHotkeyStep) ?? .normal
         customShortcuts = try c.decodeIfPresent([String: ShortcutCodable].self, forKey: .customShortcuts) ?? [:]
         appearance = try c.decodeIfPresent(AppearancePreference.self, forKey: .appearance) ?? .system

@@ -97,13 +97,14 @@ final class HUDWindowController: MediaKeyHUDPresenting {
 
     // MARK: - Public API
 
-    /// Displays the HUD. Skipped when the foreground app is fullscreen or the menu bar panel is visible.
+    /// Displays the HUD. Skipped when the menu bar panel is visible, and when the foreground app
+    /// is fullscreen unless Settings shows the HUD there.
     func show(sliderFraction: Double, mute: Bool, deviceName: String) {
         showCallCount += 1
         showDidUpdatePanel = false
         shownDevice = nil
 
-        guard !isForegroundAppFullscreen() else {
+        guard settingsManager.appSettings.hudShowsInFullScreen || !isForegroundAppFullscreen() else {
             logger.debug("Skipping HUD show: foreground app is fullscreen")
             return
         }

@@ -267,3 +267,21 @@ struct HUDWindowControllerFollowTests {
         hud.shutdown()
     }
 }
+
+@Suite("HUDWindowController — full screen setting")
+struct HUDFullScreenSettingTests {
+    @Test("Show in Full Screen defaults to off, and a settings file without it reads off")
+    func defaultsOff() throws {
+        #expect(AppSettings().hudShowsInFullScreen == false)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        #expect(decoded.hudShowsInFullScreen == false)
+    }
+
+    @Test("Show in Full Screen survives a round trip through settings.json")
+    func roundTrip() throws {
+        var settings = AppSettings()
+        settings.hudShowsInFullScreen = true
+        let data = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data).hudShowsInFullScreen == true)
+    }
+}
