@@ -170,6 +170,7 @@ final class AutoEQProfileManager {
             // the file's preset on the next launch
             userProfileStore?.saveAutoEQUserProfile(profile)
         }
+        userProfileStore?.noteAutoEQProfileAdded(id: profile.id)
         profiles[profile.id] = profile
         rebuildSearchIndex()
         return profile
@@ -183,6 +184,7 @@ final class AutoEQProfileManager {
         )
         guard let userProfileStore else { return nil }
         userProfileStore.saveAutoEQUserProfile(profile)
+        userProfileStore.noteAutoEQProfileAdded(id: profile.id)
         profiles[profile.id] = profile
         rebuildSearchIndex()
         return profile
@@ -208,6 +210,7 @@ final class AutoEQProfileManager {
         guard toSave != stored else { return stored }
         history.record(stored, limit: userProfileStore.appSettings.presetHistoryLimit)
         userProfileStore.saveAutoEQUserProfile(toSave)
+        userProfileStore.noteAutoEQProfileModified(id: toSave.id)
         profiles[toSave.id] = toSave
         rebuildSearchIndex()
         logger.info("Saved preset: \(toSave.name)")
@@ -234,6 +237,7 @@ final class AutoEQProfileManager {
             linearPhaseToleranceDB: draft.linearPhaseToleranceDB
         )
         userProfileStore.saveAutoEQUserProfile(preset)
+        userProfileStore.noteAutoEQProfileAdded(id: preset.id)
         if userProfileStore.isAutoEQFavorite(id: draft.id) {
             userProfileStore.favoriteAutoEQProfile(id: preset.id)
         }
@@ -269,6 +273,7 @@ final class AutoEQProfileManager {
             linearPhaseToleranceDB: fetched.linearPhaseToleranceDB
         )
         userProfileStore.saveAutoEQUserProfile(copy)
+        userProfileStore.noteAutoEQProfileAdded(id: copy.id)
         profiles[copy.id] = copy
         rebuildSearchIndex()
         logger.info("Downloaded preset to library: \(copy.name)")
@@ -282,6 +287,7 @@ final class AutoEQProfileManager {
         profiles.removeValue(forKey: id)
         loader.deleteProfileFiles(id: id)
         userProfileStore?.removeAutoEQUserProfile(id: id)
+        userProfileStore?.forgetAutoEQProfileDates(id: id)
         rebuildSearchIndex()
         logger.info("Deleted imported profile: \(profile.name)")
     }

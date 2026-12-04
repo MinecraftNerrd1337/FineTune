@@ -11,7 +11,8 @@ import UniformTypeIdentifiers
 /// holds every preset not put in another folder, then the user's folders. The sidebar can be
 /// kept open, or shown while the pointer is on its button, to pick a folder in one click. Each
 /// folder lists its presets and templates (imported files and downloaded catalog profiles,
-/// whose changes are saved as new presets) by name. A search looks through every folder.
+/// whose changes are saved as new presets), by name or in the orders picked in the top bar.
+/// A search looks through every folder.
 @MainActor
 struct EQManagerPresetChooser: View {
     @Bindable var settings: SettingsManager
@@ -67,6 +68,9 @@ struct EQManagerPresetChooser: View {
     @AppStorage("EQManagerFolderSidebarPinned") private var isSidebarPinned = true
     /// The folder listed: see `LibraryFolder`
     @AppStorage("EQManagerSelectedFolder") private var selectedFolderKey = LibraryFolder.defaultFolder.key
+    /// The order of the list, then the order of the presets it leaves equal
+    @AppStorage("EQManagerSortPrimary") private var primarySort = AutoEQPresetSortKey.name
+    @AppStorage("EQManagerSortSecondary") private var secondarySort = AutoEQPresetSortKey.name
     @State private var isSidebarPeeking = false
     @State private var isPointerOnSidebarButton = false
     /// Set when the sidebar closes under the pointer, so it does not open again on hover until
@@ -270,10 +274,84 @@ struct EQManagerPresetChooser: View {
                 .accessibilityElement(children: .combine)
             }
             Spacer()
+            sortMenu
         }
         // As tall as the sidebar button, even with nothing in the bar
         .frame(minHeight: 22)
         .modifier(TopRowPadding())
+    }
+
+    // MARK: - Sort
+
+    /// The orders picked, as in the Finder: one, then a second for the presets the first leaves
+    /// equal. Name orders the rest.
+    private var sortKeys: [AutoEQPresetSortKey] {
+        primarySort == .name ? [.name] : [primarySort, effectiveSecondarySort]
+    }
+
+    /// Then By, or Name when the one kept can no longer follow Sort By.
+    private var effectiveSecondarySort: AutoEQPresetSortKey {
+        secondarySort.canFollow(primarySort) ? secondarySort : .name
+    }
+
+    /// Sort By, which moves Then By as the Finder's columns do when another order is picked.
+    private var primarySortSelection: Binding<AutoEQPresetSortKey> {
+        Binding {
+            primarySort
+        } set: { key in
+            let orders = AutoEQPresetSort.picking(key, primary: primarySort, secondary: effectiveSecondarySort)
+            primarySort = orders.primary
+            secondarySort = orders.secondary
+        }
+    }
+
+    /// Picks the orders of the list.
+    private var sortMenu: some View {
+        Menu {
+            Section("Sort By") {
+                Picker("Sort By", selection: primarySortSelection) {
+                    ForEach(AutoEQPresetSortKey.allCases) { key in
+                        Text(key.title).tag(key)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            Section("Then By") {
+                Picker("Then By", selection: Binding { effectiveSecondarySort } set: { secondarySort = $0 }) {
+                    ForEach(AutoEQPresetSortKey.allCases.filter { $0.canFollow(primarySort) }) { key in
+                        Text(key.title).tag(key)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.system(size: 12))
+                .foregroundStyle(primarySort == .name ? DesignTokens.Colors.textSecondary : Color.accentColor)
+                .frame(width: 26, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Sort by \(sortKeys.map { $0.title.lowercased() }.joined(separator: ", then "))")
+        .accessibilityLabel("Sort")
+    }
+
+    /// `entries` in the orders picked. A search's results stay by relevance where the orders
+    /// leave them equal, rather than by name.
+    private func sorted(_ entries: [AutoEQCatalogEntry], isSearch: Bool = false) -> [AutoEQCatalogEntry] {
+        AutoEQPresetSort.sorted(entries, by: sortKeys, nameBreaksTies: !isSearch) { entry in
+            AutoEQPresetSort.Attributes(
+                name: entry.name,
+                isFavorite: settings.isAutoEQFavorite(id: entry.id),
+                // A catalog preset not downloaded yet is a template
+                isTemplate: profileManager.profile(for: entry.id)?.isTemplate ?? true,
+                dates: settings.autoEQProfileDates(id: entry.id)
+            )
+        }
     }
 
     /// What picking a preset does, above the list, with the New Preset and Import buttons at its
@@ -736,10 +814,10 @@ struct EQManagerPresetChooser: View {
                             row(base, hoverKey: "base")
                         }
 
-                        // One list sorted by name: a template says so on its second line
-                        let entries = folder == .favorites
+                        // One list in the order picked: a template says so on its second line
+                        let entries = sorted(folder == .favorites
                             ? favoriteEntries
-                            : profiles(in: folder).map { libraryEntry($0) }
+                            : profiles(in: folder).map { libraryEntry($0) })
                         if hasShortcuts && !entries.isEmpty {
                             Divider()
                                 .padding(.horizontal, DesignTokens.Spacing.sm)
@@ -752,7 +830,7 @@ struct EQManagerPresetChooser: View {
                     } else if searchResult.entries.isEmpty {
                         emptyMessage("No presets found")
                     } else {
-                        ForEach(searchResult.entries) { row($0) }
+                        ForEach(sorted(searchResult.entries, isSearch: true)) { row($0) }
                         if searchResult.totalCount > searchResult.entries.count {
                             Text("Showing \(searchResult.entries.count) of \(searchResult.totalCount) results")
                                 .font(.system(size: 10))

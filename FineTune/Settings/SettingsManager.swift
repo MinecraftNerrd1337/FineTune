@@ -220,6 +220,7 @@ final class SettingsManager {
         var favoriteAutoEQProfiles: Set<String> = []  // profile IDs
         var unopenedAutoEQProfiles: Set<String> = []  // imported presets not shown yet in the EQ Manager
         var autoEQPresetFolders: [AutoEQPresetFolder] = []  // folders sorting the EQ Manager's library
+        var autoEQProfileDates: [String: AutoEQProfileDates] = [:]  // profile ID → when added, saved, opened
         var autoEQPreampEnabled: Bool = true  // Use profile preamp vs bypass (rely on limiter)
         var autoEQUserProfiles: [String: AutoEQProfile] = [:]  // profile ID → preset created or edited in the EQ Manager
         var eqManagerWindowFrame: String? = nil  // NSWindow frame descriptor of the EQ Manager window
@@ -285,6 +286,7 @@ final class SettingsManager {
             favoriteAutoEQProfiles = try c.decodeIfPresent(Set<String>.self, forKey: .favoriteAutoEQProfiles) ?? []
             unopenedAutoEQProfiles = try c.decodeIfPresent(Set<String>.self, forKey: .unopenedAutoEQProfiles) ?? []
             autoEQPresetFolders = try c.decodeIfPresent([AutoEQPresetFolder].self, forKey: .autoEQPresetFolders) ?? []
+            autoEQProfileDates = try c.decodeIfPresent([String: AutoEQProfileDates].self, forKey: .autoEQProfileDates) ?? [:]
             autoEQPreampEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoEQPreampEnabled) ?? true
             autoEQUserProfiles = try c.decodeIfPresent([String: AutoEQProfile].self, forKey: .autoEQUserProfiles) ?? [:]
             eqManagerWindowFrame = try c.decodeIfPresent(String.self, forKey: .eqManagerWindowFrame)
@@ -945,6 +947,35 @@ final class SettingsManager {
     /// Shown in the EQ Manager, or deleted.
     func markAutoEQProfileOpened(id: String) {
         guard settings.unopenedAutoEQProfiles.remove(id) != nil else { return }
+        scheduleSave()
+    }
+
+    // MARK: - AutoEQ Preset Dates
+
+    /// When a preset of the library was added, last saved and last opened, as far as FineTune
+    /// knows.
+    func autoEQProfileDates(id: String) -> AutoEQProfileDates {
+        settings.autoEQProfileDates[id] ?? AutoEQProfileDates()
+    }
+
+    func noteAutoEQProfileAdded(id: String, at date: Date = Date()) {
+        settings.autoEQProfileDates[id, default: AutoEQProfileDates()].added = date
+        scheduleSave()
+    }
+
+    func noteAutoEQProfileModified(id: String, at date: Date = Date()) {
+        settings.autoEQProfileDates[id, default: AutoEQProfileDates()].modified = date
+        scheduleSave()
+    }
+
+    func noteAutoEQProfileOpened(id: String, at date: Date = Date()) {
+        settings.autoEQProfileDates[id, default: AutoEQProfileDates()].opened = date
+        scheduleSave()
+    }
+
+    /// A deleted preset.
+    func forgetAutoEQProfileDates(id: String) {
+        guard settings.autoEQProfileDates.removeValue(forKey: id) != nil else { return }
         scheduleSave()
     }
 

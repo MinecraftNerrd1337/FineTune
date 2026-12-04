@@ -706,6 +706,7 @@ struct EQManagerRootView: View {
     /// edits, and the comparison ends.
     private func show(_ profile: AutoEQProfile) {
         settings.markAutoEQProfileOpened(id: profile.id)
+        noteOpened(profile)
         if let other = comparison.comparedEditor, other.original.id == profile.id {
             editor = other.isEditing ? other : EQManagerEditor(profile: profile)
             comparison.stopComparing()
@@ -719,7 +720,14 @@ struct EQManagerRootView: View {
     private func compare(with profile: AutoEQProfile) {
         guard let editor, profile.id != editor.original.id else { return }
         settings.markAutoEQProfileOpened(id: profile.id)
+        noteOpened(profile)
         comparison.compare(with: profile, isEditing: editor.isEditing)
+    }
+
+    /// Keeps when a preset of the library was last opened, for the chooser's Last Opened order.
+    private func noteOpened(_ profile: AutoEQProfile) {
+        guard profile.source.isLocal else { return }
+        settings.noteAutoEQProfileOpened(id: profile.id)
     }
 
     /// Deletes a preset or template of the library (confirmed in the chooser): the devices that
