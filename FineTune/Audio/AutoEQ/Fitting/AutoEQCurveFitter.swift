@@ -22,8 +22,9 @@ import Foundation
 ///
 /// A band's curve is its exact curve (`BiquadMath.intendedMagnitudeSquared`): the cookbook
 /// biquad at the problem's base rate, or the analog prototype. The hot loops run on raw buffers
-/// and Accelerate, so that a debug build stays usable. Not thread-safe: one fitter per task.
-/// Checks for task cancellation between iterations (`CancellationError`).
+/// and Accelerate, so that a debug build stays usable. Not thread-safe: one fitter per task
+/// (the sets of shelves of a fit run in parallel, each on a fitter of its own). Checks for task
+/// cancellation between iterations (`CancellationError`).
 nonisolated final class AutoEQCurveFitter {
     /// How hard the structure search tries.
     enum Effort: Sendable {
@@ -40,8 +41,17 @@ nonisolated final class AutoEQCurveFitter {
     private(set) var iterationCount = 0
 
     private let count: Int
+    private let maxBands: Int
     private let maxParameters: Int
     private let logLow: Double, logHigh: Double, bandwidthLow: Double, bandwidthHigh: Double
+    /// Frequency (ln) and bandwidth limits of the shelves, as the problem's shelf rules set them
+    private let lowShelfBounds: (low: Double, high: Double), highShelfBounds: (low: Double, high: Double)
+    private let shelfBandwidthBounds: (low: Double, high: Double)
+    /// The shelves of the fit under way, its first bands, which the structure search keeps
+    private var forcedTypes: [AutoEQFilter.FilterType] = []
+    private var forcedCount: Int { forcedTypes.count }
+    /// Set when a fit running in parallel with this one fails or is cancelled
+    private var stopFlag: StopFlag?
     private let warpedFrequencies: UnsafeMutablePointer<Double>
     private let target: UnsafeMutablePointer<Double>
     private let logFrequencies: [Double]
@@ -62,7 +72,8 @@ nonisolated final class AutoEQCurveFitter {
     private let weights: UnsafeMutablePointer<Double>
     private let errors: UnsafeMutablePointer<Double>
     private var buffers: [UnsafeMutablePointer<Double>] = []
-    private var random: UInt64 = 0x9E37_79B9_7F4A_7C15
+    private static let seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+    private var random = seed
     private var progressStart = 0.0
     private var progressSpan = 1.0
     private var lastReported = -1.0
@@ -77,10 +88,14 @@ nonisolated final class AutoEQCurveFitter {
         let count = problem.frequencies.count
         let maxParameters = 3 * max(maxBands, 1) + 1
         self.count = count
+        self.maxBands = maxBands
         self.maxParameters = maxParameters
         let frequencyBounds = problem.logFrequencyBounds
         logLow = frequencyBounds.low
         logHigh = frequencyBounds.high
+        lowShelfBounds = problem.logFrequencyBounds(for: .lowShelf)
+        highShelfBounds = problem.logFrequencyBounds(for: .highShelf)
+        shelfBandwidthBounds = problem.bandwidthBounds(for: .lowShelf)
         let bandwidthBounds = problem.bandwidthBounds
         bandwidthLow = bandwidthBounds.low
         bandwidthHigh = bandwidthBounds.high
@@ -132,9 +147,69 @@ nonisolated final class AutoEQCurveFitter {
 
     // MARK: - Fits
 
-    /// The best `bandCount` bands for the problem's curve, with the overall level.
+    /// The best `bandCount` bands for the problem's curve, with the overall level. Under true
+    /// shelf rules, each set of shelves the rules leave (none, a low shelf, a high shelf, both)
+    /// is fitted on its own, with peaking bands for the rest, and the smallest largest error
+    /// wins; a tie goes to the fewer shelves. So a fit that may use shelves and uses none is the
+    /// fit with no shelves allowed. Forced shelves need two bands at least.
     func fit(bandCount: Int, effort: Effort = .standard) throws -> AutoEQFitState {
-        let bandCount = max(1, min(bandCount, (maxParameters - 1) / 3 / 3))
+        let structures = problem.shelfStructures
+        let fewest = structures.map(\.count).min() ?? 0
+        let bandCount = max(1, fewest, min(bandCount, (maxParameters - 1) / 3 / 3))
+        let usable = structures.filter { $0.count <= bandCount }
+        guard usable.count > 1 else {
+            return try fit(bandCount: bandCount, effort: effort, shelves: usable.first ?? [])
+        }
+        var best: (state: AutoEQFitState, errorDB: Double)?
+        for (state, errorDB) in try fitInParallel(usable, bandCount: bandCount, effort: effort) {
+            if best == nil || errorDB < best!.errorDB - 1e-6 { best = (state, errorDB) }
+        }
+        return best?.state ?? AutoEQFitState()
+    }
+
+    /// Each set of shelves fitted on a fitter of its own, all at once, with their largest error,
+    /// in the order of `structures`. The progress is their average. A cancelled task, or a fit
+    /// that fails, stops them all.
+    private func fitInParallel(
+        _ structures: [[AutoEQFilter.FilterType]], bandCount: Int, effort: Effort
+    ) throws -> [(AutoEQFitState, Double)] {
+        let problem = problem
+        let maxBands = maxBands
+        let onProgress = progress
+        let stop = StopFlag()
+        let fits = ParallelFits(count: structures.count)
+        let group = DispatchGroup()
+        for (index, shelves) in structures.enumerated() {
+            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                let fitter = AutoEQCurveFitter(problem: problem, maxBands: maxBands)
+                fitter.stopFlag = stop
+                fitter.progress = onProgress.map { report in
+                    { @Sendable value in report(fits.progress(of: index, value)) }
+                }
+                do {
+                    let state = try fitter.fit(bandCount: bandCount, effort: effort, shelves: shelves)
+                    fits.store(.success((state, fitter.maxError(of: state).errorDB)), at: index)
+                } catch {
+                    fits.store(.failure(error), at: index)
+                    stop.set()
+                }
+            }
+        }
+        // The fits run on other threads, outside this task: pass its cancellation on to them
+        while group.wait(timeout: .now() + .milliseconds(20)) == .timedOut {
+            if Task.isCancelled || stopFlag?.isSet == true { stop.set() }
+        }
+        try checkCancellation()
+        return try fits.results()
+    }
+
+    /// The best `bandCount` bands holding `shelves` first, and else only the shelves the
+    /// problem leaves free.
+    private func fit(bandCount: Int, effort: Effort, shelves: [AutoEQFilter.FilterType]) throws -> AutoEQFitState {
+        forcedTypes = shelves
+        // Every set of shelves starts alike, so that the same set gives the same fit
+        random = Self.seed
+        lastReported = -1
         let multiples = effort == .standard ? [2, 3] : [2]
         let searchShare = effort == .standard ? 0.8 : 0.85
         var best: AutoEQFitState?
@@ -170,8 +245,9 @@ nonisolated final class AutoEQCurveFitter {
     /// or the best fit with `maxBands` bands when none does. Scans with quick fits, then refits
     /// the number found with `effort`.
     func fitFewestBands(toleranceDB: Double, maxBands: Int, effort: Effort = .standard) throws -> AutoEQFitState {
-        let limit = max(1, min(maxBands, (maxParameters - 1) / 3 / 3))
-        var counts = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32].filter { $0 < limit }
+        let fewest = max(1, problem.shelfStructures.map(\.count).min() ?? 0)
+        let limit = max(fewest, min(maxBands, (maxParameters - 1) / 3 / 3))
+        var counts = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32].filter { $0 >= fewest && $0 < limit }
         counts.append(limit)
         let onProgress = progress
         progress = nil
@@ -196,6 +272,7 @@ nonisolated final class AutoEQCurveFitter {
     /// The same bands moved to fit the curve: Levenberg-Marquardt from `start`, then the
     /// minimax reweighting. For a filter list played at another base rate.
     func refine(_ start: AutoEQFitState) throws -> AutoEQFitState {
+        forcedTypes = []
         var state = start
         setProgressStage(0, 0.4)
         try levenbergMarquardt(&state, iterations: 200)
@@ -415,10 +492,21 @@ nonisolated final class AutoEQCurveFitter {
         var index = 0
         while index < state.count {
             let base = 3 * index
-            state.parameters[base] = min(max(state.parameters[base], logLow), logHigh)
+            let isShelf = state.types[index] != .peaking
+            let (low, high) = logFrequencyBounds(of: state.types[index])
+            let (narrowest, widest) = isShelf ? shelfBandwidthBounds : (bandwidthLow, bandwidthHigh)
+            state.parameters[base] = min(max(state.parameters[base], low), high)
             state.parameters[base + 1] = min(max(state.parameters[base + 1], -maxGain), maxGain)
-            state.parameters[base + 2] = min(max(state.parameters[base + 2], bandwidthLow), bandwidthHigh)
+            state.parameters[base + 2] = min(max(state.parameters[base + 2], narrowest), widest)
             index += 1
+        }
+    }
+
+    private func logFrequencyBounds(of type: AutoEQFilter.FilterType) -> (low: Double, high: Double) {
+        switch type {
+        case .lowShelf: lowShelfBounds
+        case .highShelf: highShelfBounds
+        case .peaking: (logLow, logHigh)
         }
     }
 
@@ -515,7 +603,7 @@ nonisolated final class AutoEQCurveFitter {
         var lambda = 1e-3
         var iteration = 0
         while iteration < iterations {
-            try Task.checkCancellation()
+            try checkCancellation()
             iterationCount += 1
             let parameterCount = 3 * state.count + 1
             buildNormalEquations(state, weighted: weighted)
@@ -598,7 +686,8 @@ nonisolated final class AutoEQCurveFitter {
 
     // MARK: - Structure Search
 
-    /// `bandCount` bands spread over the range: a low and a high shelf (when allowed), then
+    /// `bandCount` bands spread over the range: the shelves of the fit (or a low and a high
+    /// shelf, when the problem leaves shelves free), then
     /// peaking bands evenly spaced on a log scale with half the target's deviation as gain,
     /// and the median of the target as level.
     private func overcompleteStart(bandCount: Int) -> AutoEQFitState {
@@ -606,12 +695,13 @@ nonisolated final class AutoEQCurveFitter {
         let middle = sorted.count / 2
         let level = sorted.count % 2 == 1 ? sorted[middle] : 0.5 * (sorted[middle - 1] + sorted[middle])
         var state = AutoEQFitState(levelDB: level)
-        var peaks = bandCount
-        if problem.allowsShelves && bandCount >= 2 {
-            state.append(AutoEQFitBand(type: .lowShelf, logFrequency: log(100), gainDB: 0, bandwidth: AutoEQFitBand.bandwidth(q: 0.7)))
-            state.append(AutoEQFitBand(type: .highShelf, logFrequency: log(8_000), gainDB: 0, bandwidth: AutoEQFitBand.bandwidth(q: 0.7)))
-            peaks -= 2
+        var shelves = forcedTypes
+        if problem.allowsFreeShelves && bandCount >= 2 { shelves = [.lowShelf, .highShelf] }
+        for type in shelves {
+            let frequency = type == .lowShelf ? 100.0 : 8_000.0
+            state.append(AutoEQFitBand(type: type, logFrequency: log(frequency), gainDB: 0, bandwidth: AutoEQFitBand.bandwidth(q: 0.7)))
         }
+        let peaks = max(bandCount - shelves.count, 0)
         let low = logLow + 0.2
         let high = max(logHigh - 0.2, low)
         for index in 0..<peaks {
@@ -656,8 +746,8 @@ nonisolated final class AutoEQCurveFitter {
     /// Remove the band whose removal (followed by a short refit) costs least. Every band is
     /// tried, or with more than 24 bands the 8 whose removal alone costs least.
     private func removeLeastUseful(_ state: inout AutoEQFitState, finalIterations: Int) throws {
-        guard state.count > 1 else { return }
-        var candidates = Array(0..<state.count)
+        guard state.count > max(1, forcedCount) else { return }
+        var candidates = Array(forcedCount..<state.count)
         if state.count > 24 { candidates = cheapestRemovals(of: state, keeping: 8) }
         var best: AutoEQFitState?
         var bestCost = Double.infinity
@@ -680,7 +770,7 @@ nonisolated final class AutoEQCurveFitter {
         computeResidual(of: state)
         let n = vDSP_Length(count)
         var scored: [(index: Int, cost: Double)] = []
-        for band in 0..<state.count {
+        for band in forcedCount..<state.count {
             evaluate(
                 state.types[band], state.parameters[3 * band], state.parameters[3 * band + 1],
                 state.parameters[3 * band + 2], ratio: ratio, derivatives: nil)
@@ -703,7 +793,7 @@ nonisolated final class AutoEQCurveFitter {
         let types = problem.allowedTypes
         guard types.count > 1 else { return }
         var currentCost = cost(of: state)
-        for index in 0..<state.count {
+        for index in forcedCount..<state.count {
             for type in types where type != state.types[index] {
                 var trial = state
                 trial.types[index] = type
@@ -724,7 +814,7 @@ nonisolated final class AutoEQCurveFitter {
         var candidates: [(AutoEQFilter.FilterType, Double)] = [
             (.peaking, AutoEQFitBand.bandwidth(q: 1.5)), (.peaking, AutoEQFitBand.bandwidth(q: 4)),
         ]
-        if problem.allowsShelves {
+        if problem.allowsFreeShelves {
             candidates.append((.lowShelf, AutoEQFitBand.bandwidth(q: 0.7)))
             candidates.append((.highShelf, AutoEQFitBand.bandwidth(q: 0.7)))
         }
@@ -797,6 +887,11 @@ nonisolated final class AutoEQCurveFitter {
 
     // MARK: - Progress
 
+    private func checkCancellation() throws {
+        try Task.checkCancellation()
+        if stopFlag?.isSet == true { throw CancellationError() }
+    }
+
     private func setProgressStage(_ start: Double, _ span: Double) {
         progressStart = start
         progressSpan = span
@@ -809,5 +904,51 @@ nonisolated final class AutoEQCurveFitter {
         guard abs(value - lastReported) >= 0.005 || value == 1 else { return }
         lastReported = value
         progress(value)
+    }
+}
+
+// MARK: - Parallel fits
+
+/// Tells the fits running in parallel to stop.
+nonisolated private final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool { lock.withLock { value } }
+
+    func set() { lock.withLock { value = true } }
+}
+
+/// The progress and results of fits running in parallel.
+nonisolated private final class ParallelFits: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fractions: [Double]
+    private var outcomes: [Result<(AutoEQFitState, Double), any Error>?]
+
+    init(count: Int) {
+        fractions = Array(repeating: 0, count: count)
+        outcomes = Array(repeating: nil, count: count)
+    }
+
+    /// Records how far fit `index` is, and returns how far they all are.
+    func progress(of index: Int, _ fraction: Double) -> Double {
+        lock.withLock {
+            fractions[index] = fraction
+            return fractions.reduce(0, +) / Double(fractions.count)
+        }
+    }
+
+    func store(_ outcome: Result<(AutoEQFitState, Double), any Error>, at index: Int) {
+        lock.withLock { outcomes[index] = outcome }
+    }
+
+    /// The results in order, or the first error.
+    func results() throws -> [(AutoEQFitState, Double)] {
+        try lock.withLock {
+            try outcomes.map { outcome in
+                guard let outcome else { throw CancellationError() }
+                return try outcome.get()
+            }
+        }
     }
 }

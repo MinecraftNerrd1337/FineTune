@@ -133,7 +133,7 @@ struct AutoEQCurveFitterFitTests {
     func limits() throws {
         let target = AutoEQResponse.curve(tenBands, engine: .minimumPhaseFIR, frequencies: fitGrid, baseRate: 44_100)
         let problem = AutoEQFitProblem(
-            frequencies: fitGrid, target: target, baseRate: 44_100, qRange: 0.18...3, allowsShelves: false)
+            frequencies: fitGrid, target: target, baseRate: 44_100, qRange: 0.18...3, shelfRules: .none)
         let fitter = AutoEQCurveFitter(problem: problem, maxBands: 19)
         let state = try fitter.fit(bandCount: 6, effort: .quick)
         #expect(state.count == 6)
@@ -144,6 +144,125 @@ struct AutoEQCurveFitterFitTests {
             #expect(filter.frequency >= 20 - 1e-6 && filter.frequency <= 20_000 + 1e-6)
             #expect(abs(filter.gainDB) <= 24)
         }
+    }
+
+    /// Steep tilts from the middle of the range, which shelves used as tricks would follow:
+    /// mid shelves, steep ones with their bump, or two shelves of a kind making a bell.
+    private static let midTilt = [
+        AutoEQFilter(type: .lowShelf, frequency: 1_000, gainDB: 6, q: 2),
+        AutoEQFilter(type: .highShelf, frequency: 2_000, gainDB: -4, q: 1.5),
+        AutoEQFilter(type: .peaking, frequency: 3_000, gainDB: 3, q: 2),
+        AutoEQFilter(type: .lowShelf, frequency: 80, gainDB: 4, q: 0.7),
+    ]
+
+    private func fitMidTilt(_ rules: AutoEQShelfRules, bandCount: Int = 10) throws -> [AutoEQFitBand] {
+        let target = AutoEQResponse.curve(Self.midTilt, engine: .minimumPhaseFIR, frequencies: fitGrid, baseRate: 44_100)
+        let problem = AutoEQFitProblem(frequencies: fitGrid, target: target, baseRate: 44_100, shelfRules: rules)
+        return try AutoEQCurveFitter(problem: problem, maxBands: 3 * max(bandCount, 2) + 1)
+            .fit(bandCount: bandCount, effort: .quick).bands
+    }
+
+    /// A shelf in its own end of the range, with Q in the true-shelf range.
+    private func isTrueShelf(_ band: AutoEQFitBand) -> Bool {
+        let filter = band.filter
+        let gentle = AutoEQShelfRules.shelfQRange.contains(filter.q)
+            || abs(filter.q - AutoEQShelfRules.shelfQRange.upperBound) < 1e-9
+            || abs(filter.q - AutoEQShelfRules.shelfQRange.lowerBound) < 1e-9
+        switch band.type {
+        case .lowShelf: return gentle && filter.frequency <= AutoEQShelfRules.lowShelfMaxFrequency + 1e-6
+        case .highShelf: return gentle && filter.frequency >= AutoEQShelfRules.highShelfMinFrequency - 1e-6
+        case .peaking: return true
+        }
+    }
+
+    private func count(_ type: AutoEQFilter.FilterType, in bands: [AutoEQFitBand]) -> Int {
+        bands.filter { $0.type == type }.count
+    }
+
+    @Test("True shelves: none, a low, a high or both, in their own end of the range, Q 0.4 to 1.5")
+    func trueShelves() throws {
+        let bands = try fitMidTilt(.trueShelves)
+        #expect(bands.count == 10)
+        #expect(bands.allSatisfy(isTrueShelf))
+        #expect(count(.lowShelf, in: bands) <= 1)
+        #expect(count(.highShelf, in: bands) <= 1)
+    }
+
+    @Test("Forced shelves: exactly one low and one high shelf, two bands at least")
+    func forcedShelves() throws {
+        let rules = AutoEQShelfRules(use: .force)
+        let bands = try fitMidTilt(rules)
+        #expect(bands.count == 10)
+        #expect(count(.lowShelf, in: bands) == 1)
+        #expect(count(.highShelf, in: bands) == 1)
+        #expect(bands.allSatisfy(isTrueShelf))
+
+        let two = try fitMidTilt(rules, bandCount: 1)
+        #expect(two.count == 2)
+        #expect(count(.lowShelf, in: two) == 1 && count(.highShelf, in: two) == 1)
+    }
+
+    @Test("Allowed shelves never do worse than none, and a curve that needs none gets the fit with none")
+    func allowedShelvesAtLeastAsGood() throws {
+        let fitWith = { (rules: AutoEQShelfRules, target: [Double], bandCount: Int) throws -> (AutoEQFitState, Double) in
+            let problem = AutoEQFitProblem(frequencies: fitGrid, target: target, baseRate: 44_100, shelfRules: rules)
+            let fitter = AutoEQCurveFitter(problem: problem, maxBands: 3 * bandCount + 1)
+            let state = try fitter.fit(bandCount: bandCount, effort: .quick)
+            return (state, fitter.maxError(of: state).errorDB)
+        }
+        let tilt = AutoEQResponse.curve(Self.midTilt, engine: .minimumPhaseFIR, frequencies: fitGrid, baseRate: 44_100)
+        let allowed = try fitWith(.trueShelves, tilt, 6)
+        let forbidden = try fitWith(.none, tilt, 6)
+        #expect(allowed.1 <= forbidden.1 + 1e-9)
+
+        // Three peaks: three peaking bands follow them, any shelf would take the place of one
+        let peaks = [
+            AutoEQFilter(type: .peaking, frequency: 150, gainDB: 4, q: 1),
+            AutoEQFilter(type: .peaking, frequency: 2_000, gainDB: -3, q: 2),
+            AutoEQFilter(type: .peaking, frequency: 7_000, gainDB: 5, q: 3),
+        ]
+        let curve = AutoEQResponse.curve(peaks, engine: .minimumPhaseFIR, frequencies: fitGrid, baseRate: 44_100)
+        let allowedPeaks = try fitWith(.trueShelves, curve, 3)
+        let forbiddenPeaks = try fitWith(.none, curve, 3)
+        #expect(allowedPeaks.0 == forbiddenPeaks.0)
+    }
+
+    @Test("Forbidden shelves: peaking bands only")
+    func noShelves() throws {
+        #expect(try fitMidTilt(.none, bandCount: 6).allSatisfy { $0.type == .peaking })
+    }
+
+    @Test("Shelf limits of each rule")
+    func shelfBounds() {
+        let flat = fitGrid.map { _ in 0.0 }
+        let unrestricted = AutoEQFitProblem(frequencies: fitGrid, target: flat, baseRate: 44_100)
+        #expect(unrestricted.shelfRules == .unrestricted)
+        #expect(unrestricted.logFrequencyBounds(for: .lowShelf).high == unrestricted.logFrequencyBounds.high)
+        #expect(unrestricted.bandwidthBounds(for: .highShelf).low == unrestricted.bandwidthBounds.low)
+        #expect(unrestricted.allowsFreeShelves)
+        #expect(unrestricted.shelfStructures == [[]])
+
+        let trueShelves = AutoEQFitProblem(frequencies: fitGrid, target: flat, baseRate: 44_100, shelfRules: .trueShelves)
+        #expect(abs(exp(trueShelves.logFrequencyBounds(for: .lowShelf).high) - AutoEQShelfRules.lowShelfMaxFrequency) < 1e-6)
+        #expect(abs(exp(trueShelves.logFrequencyBounds(for: .highShelf).low) - AutoEQShelfRules.highShelfMinFrequency) < 1e-6)
+        let shelfWidths = trueShelves.bandwidthBounds(for: .lowShelf)
+        #expect(abs(AutoEQFitBand.q(bandwidth: shelfWidths.low) - 1.5) < 1e-9)
+        #expect(abs(AutoEQFitBand.q(bandwidth: shelfWidths.high) - 0.4) < 1e-9)
+        #expect(!trueShelves.allowsFreeShelves)
+        #expect(trueShelves.allowedTypes == [.peaking])
+        #expect(trueShelves.shelfStructures == [[], [.lowShelf], [.highShelf], [.lowShelf, .highShelf]])
+
+        let forced = AutoEQFitProblem(frequencies: fitGrid, target: flat, baseRate: 44_100, shelfRules: AutoEQShelfRules(use: .force))
+        #expect(forced.shelfStructures == [[.lowShelf, .highShelf]])
+        let none = AutoEQFitProblem(frequencies: fitGrid, target: flat, baseRate: 44_100, shelfRules: .none)
+        #expect(none.shelfStructures == [[]])
+        #expect(none.allowedTypes == [.peaking])
+    }
+
+    @Test("Conversions use true shelves unless told otherwise")
+    func shelfRulesDefault() {
+        #expect(AutoEQConverter.ParametricOptions().shelfRules == .trueShelves)
+        #expect(AutoEQShelfRules.trueShelves == AutoEQShelfRules(use: .allow, keepsTrueShelves: true))
     }
 
     @Test("Stops when its task is cancelled")

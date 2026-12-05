@@ -36,7 +36,8 @@ nonisolated enum AutoEQConverter {
         /// Largest gain of a fitted band, either way, in dB (`maxGainRange`). Lower keeps the
         /// bands gentler at the cost of following steep parts of the curve less closely.
         var maxGainDB = AutoEQConverter.maxGainRange.lowerBound
-        var allowsShelves = true
+        /// True shelves only: a gentle low shelf in the bass and high shelf in the treble
+        var shelfRules = AutoEQShelfRules.trueShelves
         /// Base rate of the new filter list, 0 for analog filters (see `AutoEQBaseRate`).
         var baseRate = AutoEQBaseRate.autoEQDefault
         var effort = AutoEQCurveFitter.Effort.standard
@@ -87,7 +88,7 @@ nonisolated enum AutoEQConverter {
             frequencyRange: AutoEQResponse.minFrequency...AutoEQResponse.maxFrequency,
             qRange: minFittedQ...maxQ,
             maxGainDB: min(max(options.maxGainDB, maxGainRange.lowerBound), maxGainRange.upperBound),
-            allowsShelves: options.allowsShelves)
+            shelfRules: options.shelfRules)
         let bandCount = min(max(options.bandCount, 1), maxBandCount)
         let fitter = AutoEQCurveFitter(problem: problem, maxBands: 3 * bandCount + 1)
         fitter.progress = progress

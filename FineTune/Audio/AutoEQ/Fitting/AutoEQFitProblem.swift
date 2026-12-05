@@ -85,6 +85,49 @@ nonisolated struct AutoEQFitState: Equatable, Sendable {
     }
 }
 
+/// How a fit may use low and high shelves.
+///
+/// A true shelf raises or lowers one end of the range: a low shelf in the bass, a high shelf in
+/// the treble, with a gentle slope. The fitter could otherwise use shelves as tricks: a steep
+/// shelf (high Q) overshoots into a bump next to its corner, two opposite shelves make a
+/// bell, and a shelf in the middle of the range tilts half of it to follow one detail. With
+/// `keepsTrueShelves`, the fit holds no such shelf.
+nonisolated struct AutoEQShelfRules: Equatable, Sendable {
+    enum Use: String, CaseIterable, Sendable {
+        /// The fit may use a low shelf, a high shelf, both or neither, whichever follows the
+        /// curve best.
+        case allow
+        /// The fit holds a low and a high shelf, as PEQdB's optimiser does (two bands at least).
+        case force
+        /// Peaking bands only.
+        case forbid
+    }
+
+    var use: Use = .allow
+    /// A low shelf in the bass and a high shelf in the treble, one of each at most, with no more
+    /// than a slight bump (Q from `shelfQRange`). Off, shelves go anywhere, as many as the fit takes (force then
+    /// still holds one of each).
+    var keepsTrueShelves = true
+
+    /// Highest corner frequency of a true low shelf.
+    static let lowShelfMaxFrequency = 250.0
+    /// Lowest corner frequency of a true high shelf.
+    static let highShelfMinFrequency = 4_000.0
+    /// Q of a true shelf, from PEQdB's lowest, whose slope still ends within a few octaves, to
+    /// 1.5, as PEQdB's fits often reach. Up to 1/√2 a shelf has no bump; above, its slope gets
+    /// steeper and it overshoots its gain next to the corner and dips on the other side, by
+    /// about 7% of its gain at Q 1 and 27% at Q 1.5 (1.6 dB for a 6 dB shelf). Beyond that the
+    /// bump becomes a bell of its own.
+    static let shelfQRange: ClosedRange<Double> = 0.4...1.5
+
+    /// True shelves where they help, as a conversion uses them by default.
+    static let trueShelves = AutoEQShelfRules()
+    /// Shelves of any shape, anywhere. Moving bands to another base rate keeps them as they are.
+    static let unrestricted = AutoEQShelfRules(use: .allow, keepsTrueShelves: false)
+    /// Peaking bands only.
+    static let none = AutoEQShelfRules(use: .forbid)
+}
+
 /// What a fit aims for: a curve in dB on a frequency grid, and the limits of the bands.
 nonisolated struct AutoEQFitProblem: Sendable {
     /// Grid frequencies in Hz, rising (a log-spaced grid works best).
@@ -97,13 +140,13 @@ nonisolated struct AutoEQFitProblem: Sendable {
     let frequencyRange: ClosedRange<Double>
     let qRange: ClosedRange<Double>
     let maxGainDB: Double
-    /// Whether the fit may use low and high shelves, or only peaking bands.
-    let allowsShelves: Bool
+    /// Whether the fit may use low and high shelves, and where.
+    let shelfRules: AutoEQShelfRules
 
     init(
         frequencies: [Double], target: [Double], baseRate: Double?,
         frequencyRange: ClosedRange<Double> = 20...20_000, qRange: ClosedRange<Double> = 0.18...10,
-        maxGainDB: Double = Double(AutoEQFilter.gainRange.upperBound), allowsShelves: Bool = true
+        maxGainDB: Double = Double(AutoEQFilter.gainRange.upperBound), shelfRules: AutoEQShelfRules = .unrestricted
     ) {
         precondition(frequencies.count == target.count && frequencies.count >= 8, "A fit needs a curve on a grid")
         self.frequencies = frequencies
@@ -112,7 +155,22 @@ nonisolated struct AutoEQFitProblem: Sendable {
         self.frequencyRange = frequencyRange
         self.qRange = qRange
         self.maxGainDB = maxGainDB
-        self.allowsShelves = allowsShelves
+        self.shelfRules = shelfRules
+    }
+
+    /// Whether the structure search may add shelves and turn bands into shelves as it likes:
+    /// shelves allowed with no true-shelf rule.
+    var allowsFreeShelves: Bool { shelfRules.use == .allow && !shelfRules.keepsTrueShelves }
+
+    /// The sets of shelves a fit may hold, each fitted on its own with peaking bands for the
+    /// rest (see `AutoEQCurveFitter.fit`): with true shelves allowed, none, a low shelf, a high
+    /// shelf or both.
+    var shelfStructures: [[AutoEQFilter.FilterType]] {
+        switch shelfRules.use {
+        case .forbid: [[]]
+        case .force: [[.lowShelf, .highShelf]]
+        case .allow: shelfRules.keepsTrueShelves ? [[], [.lowShelf], [.highShelf], [.lowShelf, .highShelf]] : [[]]
+        }
     }
 
     /// Lowest and highest ln(frequency) of a band. A band must stay below the base rate's
@@ -124,13 +182,37 @@ nonisolated struct AutoEQFitProblem: Sendable {
         return (log(low), log(high))
     }
 
+    /// Lowest and highest ln(frequency) of a band of `type`: a true low shelf stays in the
+    /// bass, a true high shelf in the treble.
+    func logFrequencyBounds(for type: AutoEQFilter.FilterType) -> (low: Double, high: Double) {
+        let bounds = logFrequencyBounds
+        guard shelfRules.keepsTrueShelves else { return bounds }
+        switch type {
+        case .peaking:
+            return bounds
+        case .lowShelf:
+            return (bounds.low, min(max(log(AutoEQShelfRules.lowShelfMaxFrequency), bounds.low), bounds.high))
+        case .highShelf:
+            return (min(max(log(AutoEQShelfRules.highShelfMinFrequency), bounds.low), bounds.high), bounds.high)
+        }
+    }
+
     /// Narrowest and widest bandwidth in octaves (from the highest and lowest Q).
     var bandwidthBounds: (low: Double, high: Double) {
         (AutoEQFitBand.bandwidth(q: qRange.upperBound), AutoEQFitBand.bandwidth(q: qRange.lowerBound))
     }
 
-    /// The band types the fit may use.
+    /// Narrowest and widest bandwidth of a band of `type`: a true shelf keeps its bump slight.
+    func bandwidthBounds(for type: AutoEQFilter.FilterType) -> (low: Double, high: Double) {
+        guard type != .peaking, shelfRules.keepsTrueShelves else { return bandwidthBounds }
+        let shelfQ = AutoEQShelfRules.shelfQRange
+        let highestQ = max(min(qRange.upperBound, shelfQ.upperBound), qRange.lowerBound)
+        let lowestQ = min(max(qRange.lowerBound, shelfQ.lowerBound), highestQ)
+        return (AutoEQFitBand.bandwidth(q: highestQ), AutoEQFitBand.bandwidth(q: lowestQ))
+    }
+
+    /// The types the structure search may turn a band into.
     var allowedTypes: [AutoEQFilter.FilterType] {
-        allowsShelves ? [.peaking, .lowShelf, .highShelf] : [.peaking]
+        allowsFreeShelves ? [.peaking, .lowShelf, .highShelf] : [.peaking]
     }
 }

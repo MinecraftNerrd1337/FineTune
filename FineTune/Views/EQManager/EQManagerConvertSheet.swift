@@ -123,7 +123,7 @@ struct EQManagerConvertSheet: View {
     @State private var toleranceDB = 0.1
     @State private var maxQ = 10.0
     @State private var maxGainDB = AutoEQConverter.maxGainRange.lowerBound
-    @State private var allowsShelves = true
+    @State private var shelfRules = AutoEQShelfRules.trueShelves
     @State private var baseRate = AutoEQBaseRate.autoEQDefault
     @State private var name = ""
     @State private var isNameEdited = false
@@ -140,14 +140,14 @@ struct EQManagerConvertSheet: View {
         var toleranceDB: Double
         var maxQ: Double
         var maxGainDB: Double
-        var allowsShelves: Bool
+        var shelfRules: AutoEQShelfRules
         var baseRate: Double
     }
 
     private var settings: Settings {
         Settings(
             pointCount: pointCount, bandCount: bandCount, usesTolerance: usesTolerance, toleranceDB: toleranceDB,
-            maxQ: maxQ, maxGainDB: maxGainDB, allowsShelves: allowsShelves, baseRate: baseRate)
+            maxQ: maxQ, maxGainDB: maxGainDB, shelfRules: shelfRules, baseRate: baseRate)
     }
 
     var body: some View {
@@ -270,10 +270,17 @@ struct EQManagerConvertSheet: View {
                     .help("Largest boost or cut of a band. Higher follows steep parts of the curve more closely; lower keeps the bands gentler.")
                 }
                 GridRow {
-                    optionLabel("Shelves")
-                    Toggle("Low and high shelf bands", isOn: $allowsShelves)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 11))
+                    optionLabel("Edge shelves")
+                    Picker("Edge shelves", selection: $shelfRules.use) {
+                        Text("Allow").tag(AutoEQShelfRules.Use.allow)
+                        Text("Force").tag(AutoEQShelfRules.Use.force)
+                        Text("Forbid").tag(AutoEQShelfRules.Use.forbid)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("Allow: a low shelf below 250 Hz, a high shelf above 4 kHz, both or neither, whichever follows the curve best. Force: always both, as in PEQdB. A shelf keeps a moderate slope (Q up to 1.5), never a bell.")
                 }
                 GridRow {
                     optionLabel("Base rate")
@@ -405,7 +412,7 @@ struct EQManagerConvertSheet: View {
         case .toParametric, .changeBandCount:
             let options = AutoEQConverter.ParametricOptions(
                 bandCount: bandCount, toleranceDB: usesTolerance ? toleranceDB : nil, maxQ: maxQ,
-                maxGainDB: maxGainDB, allowsShelves: allowsShelves, baseRate: baseRate)
+                maxGainDB: maxGainDB, shelfRules: shelfRules, baseRate: baseRate)
             run.start { progress in
                 try AutoEQConverter.parametric(from: source, options: options, progress: progress)
             }
