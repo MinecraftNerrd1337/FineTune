@@ -28,9 +28,11 @@ import Foundation
 nonisolated final class AutoEQCurveFitter {
     /// How hard the structure search tries.
     enum Effort: Sendable {
-        /// One start from twice the bands, no swaps or restarts. For scans and tests.
+        /// Two starts, from twice the bands and from bands placed one by one, no swaps or
+        /// restarts. For scans and tests.
         case quick
-        /// Starts from two and three times the bands, swaps and eight restarts.
+        /// Starts from two and three times the bands and from bands placed one by one, swaps and
+        /// eight restarts.
         case standard
     }
 
@@ -214,12 +216,20 @@ nonisolated final class AutoEQCurveFitter {
         let searchShare = effort == .standard ? 0.8 : 0.85
         var best: AutoEQFitState?
         var bestCost = Double.infinity
-        for (index, multiple) in multiples.enumerated() {
-            let start = searchShare * Double(index) / Double(multiples.count)
-            let span = searchShare / Double(multiples.count)
-            var state = overcompleteStart(bandCount: multiple * bandCount)
+        // Each overcomplete start, then the bands placed one by one
+        let starts = multiples.count + 1
+        for index in 0..<starts {
+            let start = searchShare * Double(index) / Double(starts)
+            let span = searchShare / Double(starts)
+            var state: AutoEQFitState
             setProgressStage(start, span * 0.75)
-            try prune(&state, to: bandCount)
+            if index < multiples.count {
+                state = overcompleteStart(bandCount: multiples[index] * bandCount)
+                try prune(&state, to: bandCount)
+            } else {
+                state = greedyStart(bandCount: bandCount)
+                try levenbergMarquardt(&state, iterations: 300)
+            }
             setProgressStage(start + span * 0.75, span * 0.25)
             try tryOtherTypes(&state)
             if effort == .standard { try swapBands(&state, rounds: 12) }
@@ -691,9 +701,7 @@ nonisolated final class AutoEQCurveFitter {
     /// peaking bands evenly spaced on a log scale with half the target's deviation as gain,
     /// and the median of the target as level.
     private func overcompleteStart(bandCount: Int) -> AutoEQFitState {
-        let sorted = problem.target.sorted()
-        let middle = sorted.count / 2
-        let level = sorted.count % 2 == 1 ? sorted[middle] : 0.5 * (sorted[middle - 1] + sorted[middle])
+        let level = medianTarget
         var state = AutoEQFitState(levelDB: level)
         var shelves = forcedTypes
         if problem.allowsFreeShelves && bandCount >= 2 { shelves = [.lowShelf, .highShelf] }
@@ -712,6 +720,124 @@ nonisolated final class AutoEQCurveFitter {
         }
         clip(&state)
         return state
+    }
+
+    /// `bandCount` bands placed one at a time on what the bands before them leave of the
+    /// target, as AutoEq and PEQdB start their fits: the shelves of the fit first, then each
+    /// peaking band on the largest bump or dip left, with its height as gain and its width as
+    /// bandwidth. Finds the bands of a curve made of a few clear bumps, which bands spread
+    /// evenly can miss with few bands.
+    private func greedyStart(bandCount: Int) -> AutoEQFitState {
+        let level = medianTarget
+        var state = AutoEQFitState(levelDB: level)
+        var leftover = (0..<count).map { problem.target[$0] - level }
+        func place(_ band: AutoEQFitBand) {
+            state.append(band)
+            clip(&state)
+            let base = 3 * (state.count - 1)
+            evaluate(
+                band.type, state.parameters[base], state.parameters[base + 1], state.parameters[base + 2],
+                ratio: ratio, derivatives: nil)
+            for k in 0..<count { leftover[k] -= Self.dBPerLog * log(ratio[k]) }
+        }
+        for type in forcedTypes.prefix(bandCount) { place(shelfStart(type, on: leftover)) }
+        while state.count < bandCount {
+            if let bump = largestBump(of: leftover) {
+                place(AutoEQFitBand(
+                    type: .peaking, logFrequency: bump.logFrequency, gainDB: bump.heightDB, bandwidth: bump.octaves))
+            } else {
+                // Nothing left to follow: a flat band, for the refit to use
+                place(AutoEQFitBand(type: .peaking, logFrequency: 0.5 * (logLow + logHigh), gainDB: 0, bandwidth: 1))
+            }
+        }
+        return state
+    }
+
+    /// A shelf of `type` for `leftover`: at the frequency, within the shelf's limits, where the
+    /// mean of `leftover` from the shelf's end of the range is largest, Q 0.707, and the mean of
+    /// `leftover` under the shelf's curve as gain.
+    private func shelfStart(_ type: AutoEQFilter.FilterType, on leftover: [Double]) -> AutoEQFitBand {
+        let bounds = logFrequencyBounds(of: type)
+        let order = type == .lowShelf ? Array(0..<count) : Array((0..<count).reversed())
+        var sum = 0.0
+        var largest = -1.0
+        var logFrequency = type == .lowShelf ? bounds.high : bounds.low
+        for (seen, k) in order.enumerated() {
+            sum += leftover[k]
+            let mean = abs(sum / Double(seen + 1))
+            if logFrequencies[k] >= bounds.low, logFrequencies[k] <= bounds.high, mean > largest {
+                largest = mean
+                logFrequency = logFrequencies[k]
+            }
+        }
+        let bandwidth = AutoEQFitBand.bandwidth(q: 0.5.squareRoot())
+        evaluate(type, logFrequency, 1, bandwidth, ratio: ratio, derivatives: nil)
+        var weighted = 0.0
+        var weightSum = 0.0
+        for k in 0..<count {
+            let weight = Self.dBPerLog * log(ratio[k])
+            weighted += weight * leftover[k]
+            weightSum += weight
+        }
+        let gain = weightSum > 1e-9 ? weighted / weightSum : 0
+        return AutoEQFitBand(type: type, logFrequency: logFrequency, gainDB: gain, bandwidth: bandwidth)
+    }
+
+    /// The bump or dip of `values` with the largest height times width, among those whose top
+    /// lies within the bands' frequency limits: where its top is, its height in dB (negative for
+    /// a dip), and its width in octaves at half its prominence (its height above the higher of
+    /// the lowest points on each side before a higher top).
+    private func largestBump(of values: [Double]) -> (logFrequency: Double, heightDB: Double, octaves: Double)? {
+        var best: (logFrequency: Double, heightDB: Double, octaves: Double)?
+        var bestSize = 0.0
+        for sign in [1.0, -1.0] {
+            let x = values.map { max(sign * $0, 0) }
+            var i = 1
+            while i < count - 1 {
+                // A top, flat ones included: higher than the point before and the point after
+                var end = i
+                while end + 1 < count - 1 && x[end + 1] == x[i] { end += 1 }
+                defer { i = end + 1 }
+                guard x[i] > x[i - 1], x[end + 1] < x[i] else { continue }
+                let top = (i + end) / 2
+                let height = x[top]
+                guard logFrequencies[top] >= logLow, logFrequencies[top] <= logHigh else { continue }
+                var leftLowest = height
+                var j = top
+                while j >= 0 && x[j] <= height { leftLowest = min(leftLowest, x[j]); j -= 1 }
+                var rightLowest = height
+                j = top
+                while j < count && x[j] <= height { rightLowest = min(rightLowest, x[j]); j += 1 }
+                let half = height - 0.5 * (height - max(leftLowest, rightLowest))
+                var left = top
+                while left > 0 && x[left] > half { left -= 1 }
+                var leftEdge = logFrequencies[left]
+                if x[left] < half {
+                    leftEdge += (logFrequencies[left + 1] - logFrequencies[left]) * (half - x[left]) / (x[left + 1] - x[left])
+                }
+                var right = top
+                while right < count - 1 && x[right] > half { right += 1 }
+                var rightEdge = logFrequencies[right]
+                if x[right] < half {
+                    rightEdge -= (logFrequencies[right] - logFrequencies[right - 1]) * (half - x[right]) / (x[right - 1] - x[right])
+                }
+                let octaves = (rightEdge - leftEdge) / M_LN2
+                let size = octaves * height
+                if size > bestSize {
+                    bestSize = size
+                    best = (logFrequencies[top], sign * height, octaves)
+                }
+            }
+        }
+        return best
+    }
+
+    /// The median of the target, the level the starts begin from.
+    private var medianTarget: Double {
+        let sorted = problem.target.sorted()
+        guard !sorted.isEmpty else { return 0 }
+        let middle = sorted.count / 2
+        return sorted.count % 2 == 1 ? sorted[middle] : 0.5 * (sorted[middle - 1] + sorted[middle])
     }
 
     /// The target at ln(frequency), interpolated on the grid.
