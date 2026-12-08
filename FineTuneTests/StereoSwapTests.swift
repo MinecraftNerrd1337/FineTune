@@ -9,6 +9,7 @@ import Testing
 import Foundation
 import AppKit
 import AudioToolbox
+import SwiftUI
 @testable import FineTune
 
 /// A list of interleaved buffers, freed by `release()`.
