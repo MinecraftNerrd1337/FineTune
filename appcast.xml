@@ -24,6 +24,14 @@
     </item>
     -->
         <item>
+            <title>2.0.2</title>
+            <pubDate>Tue, 08 Dec 2026 19:17:32 +0100</pubDate>
+            <sparkle:version>4</sparkle:version>
+            <sparkle:shortVersionString>2.0.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/MinecraftNerrd1337/FineTune/releases/download/v2.0.2/FineTune.dmg" length="7505412" type="application/octet-stream" sparkle:edSignature="uVB35LqwLc3rXzblaRxa96PC2zVWBlU3MvCVrSKxYGPIC0WLWUTs+atQDfUmw324pyEiyjDigXnw7hLb5gHuCQ=="/>
+        </item>
+        <item>
             <title>2.0.1</title>
             <pubDate>Tue, 24 Nov 2026 13:36:56 +0100</pubDate>
             <sparkle:version>3</sparkle:version>
